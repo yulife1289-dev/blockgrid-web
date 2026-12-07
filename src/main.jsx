@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { BOARD_SIZE, COLORS, canPlace, cellsFor, createGame, placeTurn, todayKey } from './gameLogic.js';
+import { fetchLeaderboard, isLeaderboardConfigured, isValidPlayerName, MAX_PLAYER_NAME_LENGTH, normalizePlayerName, submitLeaderboardScore } from './leaderboard.js';
 import './styles.css';
 
 const COPY = {
@@ -24,7 +25,8 @@ const COPY = {
     off: '關閉',
     language: '語言',
     done: '完成',
-    placeHint: '選取下方方塊，再點選棋盤放置。方塊不可旋轉。',
+    placeHint: '拖曳方塊到棋盤，或先選取再點選放置。方塊不可旋轉。',
+    dragHint: '拖曳方塊到棋盤，預示位置後放開。',
     yourTurn: '輪到你了',
     dailyDescription: '每天一個新局面，維持你的連勝。',
     gameOver: '遊戲結束',
@@ -49,6 +51,28 @@ const COPY = {
     desktopHint: '桌面與行動裝置皆可遊玩，進度只保存在此瀏覽器。',
     dailyToday: '今天的挑戰',
     next: '下一步',
+    enterName: '先告訴我們你的名字',
+    nameLabel: '玩家名稱',
+    namePlaceholder: '輸入暱稱',
+    nameRequired: '請輸入玩家名稱。',
+    namePrivacy: '排行榜會公開顯示這個暱稱，請不要填寫敏感個資。',
+    leaderboard: '排行榜',
+    leaderboardTitle: '經典排行榜',
+    leaderboardDescription: '所有玩家共享的最高分排名。',
+    leaderboardRank: '名次',
+    leaderboardPlayer: '玩家',
+    leaderboardScore: '分數',
+    leaderboardDate: '日期',
+    loading: '載入中…',
+    retry: '重新載入',
+    noScores: '還沒有分數，成為第一名吧。',
+    leaderboardOffline: '排行榜尚未連線，遊戲仍可正常遊玩。',
+    leaderboardError: '排行榜暫時無法載入。',
+    submitting: '正在送出分數…',
+    submitted: '已送出排行榜',
+    submitFailed: '分數送出失敗',
+    submitRetry: '重新送出',
+    editName: '修改名稱',
   },
   en: {
     appTitle: 'BlockGrid',
@@ -70,7 +94,8 @@ const COPY = {
     off: 'Off',
     language: 'Language',
     done: 'Done',
-    placeHint: 'Select a piece, then click the board to place it. Pieces cannot rotate.',
+    placeHint: 'Drag a piece to the board, or select it and click to place. Pieces cannot rotate.',
+    dragHint: 'Drag a piece to the board, then release on the preview.',
     yourTurn: 'YOUR TURN',
     dailyDescription: 'A fresh board every day. Keep your streak alive.',
     gameOver: 'Game over',
@@ -95,6 +120,28 @@ const COPY = {
     desktopHint: 'Play on desktop or mobile. Progress stays in this browser.',
     dailyToday: "Today's challenge",
     next: 'Next',
+    enterName: 'Tell us your name first',
+    nameLabel: 'Player name',
+    namePlaceholder: 'Enter a nickname',
+    nameRequired: 'Please enter a player name.',
+    namePrivacy: 'This nickname appears on the public leaderboard. Do not use sensitive information.',
+    leaderboard: 'Leaderboard',
+    leaderboardTitle: 'Classic leaderboard',
+    leaderboardDescription: 'The highest scores shared by every player.',
+    leaderboardRank: 'Rank',
+    leaderboardPlayer: 'Player',
+    leaderboardScore: 'Score',
+    leaderboardDate: 'Date',
+    loading: 'Loading…',
+    retry: 'Reload',
+    noScores: 'No scores yet. Be the first.',
+    leaderboardOffline: 'The leaderboard is not connected yet. You can still play.',
+    leaderboardError: 'The leaderboard is temporarily unavailable.',
+    submitting: 'Submitting score…',
+    submitted: 'Score submitted',
+    submitFailed: 'Score submission failed',
+    submitRetry: 'Try again',
+    editName: 'Edit name',
   },
 };
 
@@ -125,6 +172,7 @@ function Icon({ name, size = 20 }) {
     calendar: <><rect x="4" y="5.5" width="16" height="14" rx="2" /><path d="M8 3.8v3.4M16 3.8v3.4M4 9.5h16M8 13h.01M12 13h.01M16 13h.01M8 16.5h.01M12 16.5h.01" /></>,
     close: <><path d="m6 6 12 12M18 6 6 18" /></>,
     globe: <><circle cx="12" cy="12" r="9" /><path d="M3.5 12h17M12 3c2.2 2.4 3.2 5.4 3.2 9s-1 6.6-3.2 9c-2.2-2.4-3.2-5.4-3.2-9S9.8 5.4 12 3Z" /></>,
+    trophy: <><path d="M8 4h8v4.4a4 4 0 0 1-8 0V4Z" /><path d="M8 6H5.5v1.4A3.6 3.6 0 0 0 9 11M16 6h2.5v1.4A3.6 3.6 0 0 1 15 11M12 12.5V17M8.5 20h7M10 17h4" /></>,
   };
   return <svg className="icon" width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{paths[name]}</svg>;
 }
@@ -153,29 +201,36 @@ function PieceShape({ piece, small = false }) {
   );
 }
 
-function Board({ game, selectedPiece, previewOrigin, onHover, onPlace, flashCells, invalid }) {
-  const previewCells = useMemo(() => {
-    if (!selectedPiece || !previewOrigin || !canPlace(game.board, selectedPiece, previewOrigin[0], previewOrigin[1])) return new Set();
-    return new Set(cellsFor(selectedPiece, previewOrigin[0], previewOrigin[1]).map(([row, col]) => `${row}-${col}`));
+function Board({ game, selectedPiece, previewOrigin, onHover, onPlace, flashCells, invalid, boardRef, isDragging }) {
+  const preview = useMemo(() => {
+    if (!selectedPiece || !previewOrigin) return { state: null, cells: new Set() };
+    const valid = canPlace(game.board, selectedPiece, previewOrigin[0], previewOrigin[1]);
+    const cells = new Set(cellsFor(selectedPiece, previewOrigin[0], previewOrigin[1])
+      .filter(([row, col]) => row >= 0 && row < BOARD_SIZE && col >= 0 && col < BOARD_SIZE)
+      .map(([row, col]) => `${row}-${col}`));
+    return { state: valid ? 'valid' : 'invalid', cells };
   }, [game.board, previewOrigin, selectedPiece]);
   return (
     <div className={`board-shell ${invalid ? 'board-shake' : ''}`}>
-      <div className="board" role="grid" aria-label="遊戲棋盤">
+      <div ref={boardRef} className="board" role="grid" aria-label="遊戲棋盤">
         {game.board.map((value, index) => {
           const row = Math.floor(index / BOARD_SIZE);
           const col = index % BOARD_SIZE;
           const key = `${row}-${col}`;
-          const preview = previewCells.has(key);
+          const isPreview = preview.cells.has(key);
           const isFlash = flashCells.has(key);
           return (
             <button
-              className={`board-cell ${value >= 0 ? `filled ${COLORS[value]}` : ''} ${preview ? `preview ${selectedPiece.color}` : ''} ${isFlash ? 'clear-flash' : ''}`}
+              data-board-cell
+              data-row={row}
+              data-col={col}
+              className={`board-cell ${value >= 0 ? `filled ${COLORS[value]}` : ''} ${isPreview ? `preview preview-${preview.state} ${selectedPiece.color}` : ''} ${isFlash ? 'clear-flash' : ''}`}
               key={key}
               role="gridcell"
               aria-label={`${row + 1} 列 ${col + 1} 行${value >= 0 ? '，已填滿' : '，空白'}`}
               onMouseEnter={() => onHover(row, col)}
               onFocus={() => onHover(row, col)}
-              onClick={() => onPlace(row, col)}
+              onClick={() => { if (!isDragging) onPlace(row, col); }}
             />
           );
         })}
@@ -184,13 +239,25 @@ function Board({ game, selectedPiece, previewOrigin, onHover, onPlace, flashCell
   );
 }
 
-function PieceTray({ tray, selectedPieceId, onSelect }) {
+function PieceTray({ tray, selectedPieceId, draggingPieceId, onSelect, onDragStart }) {
   return (
     <div className="tray" aria-label="可用方塊">
       {tray.map((piece) => {
         const selected = selectedPieceId === piece.id;
         return (
-          <button key={piece.id} className={`tray-piece ${selected ? 'selected' : ''}`} onClick={() => onSelect(piece)} aria-pressed={selected} aria-label={`選取 ${piece.shape.id} 方塊`}>
+          <button
+            key={piece.id}
+            className={`tray-piece ${selected ? 'selected' : ''} ${draggingPieceId === piece.id ? 'dragging' : ''}`}
+            onClick={() => onSelect(piece)}
+            onPointerDown={(event) => {
+              if (event.pointerType === 'mouse' && event.button !== 0) return;
+              event.preventDefault();
+              onDragStart(piece, event);
+            }}
+            aria-pressed={selected}
+            aria-grabbed={draggingPieceId === piece.id}
+            aria-label={`選取 ${piece.shape.id} 方塊`}
+          >
             <PieceShape piece={piece} />
           </button>
         );
@@ -210,7 +277,138 @@ function Modal({ children, title, onClose, wide = false }) {
   );
 }
 
-function HomeScreen({ t, bestScore, streak, hasSavedGame, dailyDone, onStart, onDaily, onHowTo, onSettings }) {
+function NameGate({ t, initialName, onSubmit }) {
+  const [value, setValue] = useState(initialName || '');
+  const [error, setError] = useState('');
+  const inputRef = useRef(null);
+
+  useEffect(() => inputRef.current?.focus(), []);
+
+  const submit = (event) => {
+    event.preventDefault();
+    const nextName = normalizePlayerName(value);
+    if (!isValidPlayerName(nextName)) {
+      setError(t('nameRequired'));
+      inputRef.current?.focus();
+      return;
+    }
+    onSubmit(nextName);
+  };
+
+  return (
+    <main className="name-screen page-wrap">
+      <div className="name-card">
+        <div className="home-mark"><span className="brand-mark large" aria-hidden="true"><i /><i /><i /><i /></span></div>
+        <h1>{t('enterName')}</h1>
+        <p>{t('tagline')}</p>
+        <form className="name-form" onSubmit={submit} noValidate>
+          <label htmlFor="player-name">{t('nameLabel')}</label>
+          <input
+            ref={inputRef}
+            id="player-name"
+            value={value}
+            maxLength={MAX_PLAYER_NAME_LENGTH}
+            onChange={(event) => { setValue(event.target.value); setError(''); }}
+            placeholder={t('namePlaceholder')}
+            autoComplete="nickname"
+            aria-invalid={Boolean(error)}
+          />
+          {error && <p className="form-error" role="alert">{error}</p>}
+          <button className="primary-action" type="submit"><Icon name="play" />{t('continue')}</button>
+        </form>
+        <p className="name-privacy">{t('namePrivacy')}</p>
+      </div>
+    </main>
+  );
+}
+
+function LeaderboardModal({ t, language, onClose }) {
+  const [status, setStatus] = useState(isLeaderboardConfigured ? 'loading' : 'offline');
+  const [entries, setEntries] = useState([]);
+
+  const load = async () => {
+    if (!isLeaderboardConfigured) {
+      setStatus('offline');
+      return;
+    }
+    setStatus('loading');
+    try {
+      setEntries(await fetchLeaderboard());
+      setStatus('ready');
+    } catch {
+      setStatus('error');
+    }
+  };
+
+  useEffect(() => { load(); }, []);
+
+  const formattedDate = (value) => {
+    if (!value) return '—';
+    return new Intl.DateTimeFormat(language === 'zh-Hant' ? 'zh-TW' : 'en-US', { month: 'short', day: 'numeric' }).format(new Date(value));
+  };
+
+  return (
+    <Modal title={t('leaderboardTitle')} onClose={onClose} wide>
+      <div className="leaderboard-content">
+        <p className="leaderboard-description"><Icon name="trophy" size={19} />{t('leaderboardDescription')}</p>
+        {status === 'offline' && <div className="leaderboard-state"><Icon name="settings" size={22} /><p>{t('leaderboardOffline')}</p></div>}
+        {status === 'loading' && <div className="leaderboard-state"><span className="loading-dot" /><p>{t('loading')}</p></div>}
+        {status === 'error' && <div className="leaderboard-state"><p>{t('leaderboardError')}</p><button className="secondary-action" onClick={load}><Icon name="refresh" />{t('retry')}</button></div>}
+        {status === 'ready' && entries.length === 0 && <div className="leaderboard-state"><p>{t('noScores')}</p></div>}
+        {status === 'ready' && entries.length > 0 && (
+          <>
+            <div className="leaderboard-head"><span>{t('leaderboardRank')}</span><span>{t('leaderboardPlayer')}</span><span>{t('leaderboardScore')}</span><span>{t('leaderboardDate')}</span></div>
+            <ol className="leaderboard-list">
+              {entries.map((entry, index) => (
+                <li key={entry.id || `${entry.playerName}-${entry.score}-${index}`}>
+                  <span className={`leaderboard-rank rank-${index + 1}`}>{index + 1}</span>
+                  <strong>{entry.playerName}</strong>
+                  <b>{entry.score.toLocaleString()}</b>
+                  <time dateTime={entry.createdAt}>{formattedDate(entry.createdAt)}</time>
+                </li>
+              ))}
+            </ol>
+          </>
+        )}
+      </div>
+    </Modal>
+  );
+}
+
+function SettingsModal({ t, language, playerName, soundOn, hapticsOn, onToggleSound, onToggleHaptics, onToggleLanguage, onSaveName, onClose }) {
+  const [draftName, setDraftName] = useState(playerName);
+  const [nameError, setNameError] = useState('');
+
+  const saveName = (event) => {
+    event.preventDefault();
+    const nextName = normalizePlayerName(draftName);
+    if (!isValidPlayerName(nextName)) {
+      setNameError(t('nameRequired'));
+      return;
+    }
+    onSaveName(nextName);
+    setDraftName(nextName);
+    setNameError('');
+  };
+
+  return (
+    <Modal title={t('settings')} onClose={onClose}>
+      <form className="settings-name-form" onSubmit={saveName}>
+        <label htmlFor="settings-player-name">{t('editName')}</label>
+        <div className="settings-name-row"><input id="settings-player-name" value={draftName} maxLength={MAX_PLAYER_NAME_LENGTH} onChange={(event) => { setDraftName(event.target.value); setNameError(''); }} /><button className="secondary-action" type="submit">{t('done')}</button></div>
+        {nameError && <p className="form-error" role="alert">{nameError}</p>}
+      </form>
+      <div className="settings-list">
+        <button onClick={onToggleSound}><span><Icon name={soundOn ? 'volume' : 'volumeOff'} />{t('sound')}</span><b>{soundOn ? t('on') : t('off')}</b></button>
+        <button onClick={onToggleHaptics}><span><Icon name="play" />{t('haptics')}</span><b>{hapticsOn ? t('on') : t('off')}</b></button>
+        <button onClick={onToggleLanguage}><span><Icon name="globe" />{t('language')}</span><b>{language === 'zh-Hant' ? '繁中' : 'EN'}</b></button>
+      </div>
+      <button className="primary-action modal-close" onClick={onClose}>{t('done')}</button>
+    </Modal>
+  );
+}
+
+function HomeScreen({ t, bestScore, streak, hasSavedGame, dailyDone, onStart, onDaily, onHowTo, onSettings, onLeaderboard }) {
   return (
     <main className="home-screen page-wrap">
       <div className="home-intro">
@@ -226,21 +424,27 @@ function HomeScreen({ t, bestScore, streak, hasSavedGame, dailyDone, onStart, on
         {hasSavedGame ? <button className="primary-action" onClick={() => onStart(true)}><Icon name="play" />{t('continue')}</button> : <button className="primary-action" onClick={() => onStart(false)}><Icon name="play" />{t('play')}</button>}
         {hasSavedGame && <button className="secondary-action" onClick={() => onStart(false)}><Icon name="refresh" />{t('newGame')}</button>}
         <button className="daily-action" onClick={onDaily}><Icon name="calendar" /><span><strong>{dailyDone ? t('dailyDone') : t('daily')}</strong><small>{t('dailyDescription')}</small></span><Icon name="arrow" size={18} /></button>
-        <div className="home-sub-actions"><button className="ghost-action" onClick={onHowTo}><Icon name="help" />{t('howToPlay')}</button><button className="ghost-action" onClick={onSettings}><Icon name="settings" />{t('settings')}</button></div>
+        <div className="home-sub-actions"><button className="ghost-action" onClick={onHowTo}><Icon name="help" />{t('howToPlay')}</button><button className="ghost-action" onClick={onLeaderboard}><Icon name="trophy" />{t('leaderboard')}</button><button className="ghost-action" onClick={onSettings}><Icon name="settings" />{t('settings')}</button></div>
       </div>
       <p className="home-footnote">{t('desktopHint')}</p>
     </main>
   );
 }
 
-function GameScreen({ t, game, bestScore, onHome, onRestart, onPause, onHowTo, onSettings, soundOn, onToggleSound }) {
+function GameScreen({ t, game, playerName, bestScore, onHome, onRestart, onPause, onHowTo, onSettings, onOpenLeaderboard, soundOn, onToggleSound, leaderboardStatus, onRetryLeaderboard }) {
   const [selectedPieceId, setSelectedPieceId] = useState(null);
+  const [dragState, setDragState] = useState(null);
+  const [dragPosition, setDragPosition] = useState(null);
   const [previewOrigin, setPreviewOrigin] = useState(null);
   const [flashCells, setFlashCells] = useState(new Set());
   const [invalid, setInvalid] = useState(false);
   const [notice, setNotice] = useState('');
+  const boardRef = useRef(null);
   const noticeTimer = useRef(null);
+  const suppressClickRef = useRef(false);
   const selectedPiece = game.tray.find((piece) => piece.id === selectedPieceId) || null;
+  const draggingPiece = dragState ? game.tray.find((piece) => piece.id === dragState.pieceId) || dragState.piece : null;
+  const activePiece = draggingPiece || selectedPiece;
   const shownBest = Math.max(bestScore, game.score);
 
   useEffect(() => {
@@ -253,12 +457,25 @@ function GameScreen({ t, game, bestScore, onHome, onRestart, onPause, onHowTo, o
     noticeTimer.current = window.setTimeout(() => setNotice(''), 1800);
   };
 
-  const tryPlace = (row, col) => {
-    if (!selectedPiece) {
+  const getBoardCell = (clientX, clientY) => {
+    const cells = boardRef.current?.querySelectorAll('[data-board-cell]');
+    if (!cells) return null;
+    for (const cell of cells) {
+      const rect = cell.getBoundingClientRect();
+      if (clientX >= rect.left && clientX <= rect.right && clientY >= rect.top && clientY <= rect.bottom) {
+        return [Number(cell.dataset.row), Number(cell.dataset.col)];
+      }
+    }
+    return null;
+  };
+
+  const tryPlace = (row, col, pieceOverride = selectedPiece) => {
+    const piece = pieceOverride;
+    if (!piece) {
       announce(t('placeHint'));
       return;
     }
-    const result = placeTurn(game, selectedPiece, row, col);
+    const result = placeTurn(game, piece, row, col);
     if (!result) {
       setInvalid(true);
       announce(t('invalid'));
@@ -274,13 +491,67 @@ function GameScreen({ t, game, bestScore, onHome, onRestart, onPause, onHowTo, o
     else announce(`${t('placed')} · +${result.game.score - game.score}`);
   };
 
+  const updateDragPreview = (clientX, clientY) => {
+    setDragPosition({ x: clientX, y: clientY });
+    setPreviewOrigin(getBoardCell(clientX, clientY));
+  };
+
+  const finishDrag = (clientX, clientY) => {
+    const piece = draggingPiece;
+    const origin = getBoardCell(clientX, clientY);
+    if (piece && origin) {
+      suppressClickRef.current = true;
+      window.setTimeout(() => { suppressClickRef.current = false; }, 180);
+      tryPlace(origin[0], origin[1], piece);
+    } else if (piece) {
+      setSelectedPieceId(piece.id);
+      setPreviewOrigin(null);
+    }
+    setDragState(null);
+    setDragPosition(null);
+  };
+
+  useEffect(() => {
+    if (!dragState) return undefined;
+    const handleMove = (event) => updateDragPreview(event.clientX, event.clientY);
+    const handleUp = (event) => finishDrag(event.clientX, event.clientY);
+    const handleCancel = () => {
+      setDragState(null);
+      setDragPosition(null);
+      setPreviewOrigin(null);
+    };
+    window.addEventListener('pointermove', handleMove);
+    window.addEventListener('pointerup', handleUp);
+    window.addEventListener('pointercancel', handleCancel);
+    return () => {
+      window.removeEventListener('pointermove', handleMove);
+      window.removeEventListener('pointerup', handleUp);
+      window.removeEventListener('pointercancel', handleCancel);
+    };
+  }, [dragState]);
+
+  const startDrag = (piece, event) => {
+    setSelectedPieceId(piece.id);
+    setPreviewOrigin(null);
+    setDragPosition({ x: event.clientX, y: event.clientY });
+    setDragState({ pieceId: piece.id, piece });
+  };
+
+  const selectPiece = (piece) => {
+    if (suppressClickRef.current) return;
+    setSelectedPieceId(piece.id);
+    setPreviewOrigin(null);
+  };
+
   return (
     <main className="game-page page-wrap">
       <div className="game-header">
         <Logo onClick={onHome} />
         <span className="mode-tag">{game.mode === 'daily' ? t('daily') : t('classic')}</span>
+        <span className="player-name" title={playerName}>{playerName}</span>
         <div className="header-actions">
           <button className="outline-action hide-mobile" onClick={onHowTo}><Icon name="help" />{t('howToPlay')}</button>
+          <button className="outline-action hide-mobile" onClick={onOpenLeaderboard}><Icon name="trophy" />{t('leaderboard')}</button>
           <button className="outline-icon" onClick={onToggleSound} aria-label={t('sound')} aria-pressed={soundOn}><Icon name={soundOn ? 'volume' : 'volumeOff'} /></button>
           <button className="outline-action hide-mobile" onClick={onSettings}><Icon name="settings" />{t('settings')}</button>
           <button className="outline-icon show-mobile" onClick={onSettings} aria-label={t('settings')}><Icon name="settings" /></button>
@@ -289,9 +560,9 @@ function GameScreen({ t, game, bestScore, onHome, onRestart, onPause, onHowTo, o
       <div className="game-layout">
         <section className="play-column">
           <div className="mobile-scorebar"><div><span>{t('score')}</span><strong>{game.score.toLocaleString()}</strong></div><div><span>{t('best')}</span><strong>{shownBest.toLocaleString()}</strong></div>{game.combo > 1 && <b>連擊 {game.combo}</b>}</div>
-          <Board game={game} selectedPiece={selectedPiece} previewOrigin={previewOrigin} onHover={(row, col) => setPreviewOrigin([row, col])} onPlace={tryPlace} flashCells={flashCells} invalid={invalid} />
-          <div className="turn-hint"><span className="turn-dot" />{game.over ? t('gameOver') : t('placeHint')}</div>
-          <PieceTray tray={game.tray} selectedPieceId={selectedPieceId} onSelect={(piece) => { setSelectedPieceId(piece.id); setPreviewOrigin(null); }} />
+          <Board game={game} selectedPiece={activePiece} previewOrigin={previewOrigin} onHover={(row, col) => { if (!dragState) setPreviewOrigin([row, col]); }} onPlace={(row, col) => { if (!suppressClickRef.current) tryPlace(row, col); }} flashCells={flashCells} invalid={invalid} boardRef={boardRef} isDragging={Boolean(dragState)} />
+          <div className="turn-hint"><span className="turn-dot" />{game.over ? t('gameOver') : (dragState ? t('dragHint') : t('placeHint'))}</div>
+          <PieceTray tray={game.tray} selectedPieceId={selectedPieceId} draggingPieceId={dragState?.pieceId} onSelect={selectPiece} onDragStart={startDrag} />
         </section>
         <aside className="score-rail">
           <div className="score-block"><span>{t('score')}</span><strong>{game.score.toLocaleString()}</strong><span>{t('best')}</span><b>{shownBest.toLocaleString()}</b>{game.combo > 1 && <em>連擊 {game.combo}</em>}</div>
@@ -302,8 +573,9 @@ function GameScreen({ t, game, bestScore, onHome, onRestart, onPause, onHowTo, o
           <button className="rail-home" onClick={onHome}><Icon name="home" size={18} />{t('home')}</button>
         </aside>
       </div>
+      {dragState && dragPosition && <div className="drag-ghost" style={{ left: dragPosition.x, top: dragPosition.y }} aria-hidden="true"><PieceShape piece={draggingPiece} /></div>}
       <div className={`toast ${notice ? 'visible' : ''}`} role="status">{notice}</div>
-      {game.over && <Modal title={t('gameOver')} onClose={onHome}><div className="gameover-content"><p className="modal-kicker">{game.score >= bestScore && game.score > 0 ? t('newBest') : t('score')}</p><strong className="gameover-score">{game.score.toLocaleString()}</strong><div className="modal-buttons"><button className="primary-action" onClick={() => onRestart(createGame(game.mode), false)}><Icon name="refresh" />{t('playAgain')}</button><button className="secondary-action" onClick={onHome}><Icon name="home" />{t('home')}</button></div></div></Modal>}
+      {game.over && <Modal title={t('gameOver')} onClose={onHome}><div className="gameover-content"><p className="modal-kicker">{playerName}</p><strong className="gameover-score">{game.score.toLocaleString()}</strong>{game.mode === 'classic' && <div className={`leaderboard-submit status-${leaderboardStatus.status}`}><span>{leaderboardStatus.status === 'submitting' ? t('submitting') : leaderboardStatus.status === 'submitted' ? t('submitted') : leaderboardStatus.status === 'error' ? t('submitFailed') : t('leaderboard')}</span>{leaderboardStatus.status === 'error' && <button className="ghost-action" onClick={onRetryLeaderboard}><Icon name="refresh" />{t('submitRetry')}</button>}{leaderboardStatus.status === 'offline' && <small>{t('leaderboardOffline')}</small>}</div>}<div className="modal-buttons"><button className="primary-action" onClick={() => onRestart(createGame(game.mode), false)}><Icon name="refresh" />{t('playAgain')}</button><button className="secondary-action" onClick={onHome}><Icon name="home" />{t('home')}</button></div></div></Modal>}
       {!game.over && <button className="pause-fab" onClick={onPause} aria-label={t('pause')}><Icon name="pause" /></button>}
     </main>
   );
@@ -311,22 +583,31 @@ function GameScreen({ t, game, bestScore, onHome, onRestart, onPause, onHowTo, o
 
 function App() {
   const saved = useMemo(loadSavedState, []);
+  const restoredGame = saved.game ? {
+    ...saved.game,
+    gameId: saved.game.gameId || `legacy-${Date.now()}-${Math.random().toString(36).slice(2)}`,
+    leaderboardSubmitted: saved.game.leaderboardSubmitted === true,
+  } : null;
   const [language, setLanguage] = useState(saved.language || 'zh-Hant');
+  const [playerName, setPlayerName] = useState(normalizePlayerName(saved.playerName || ''));
   const [soundOn, setSoundOn] = useState(saved.soundOn !== false);
   const [hapticsOn, setHapticsOn] = useState(saved.hapticsOn !== false);
   const [bestScore, setBestScore] = useState(saved.bestScore || 0);
   const [streak, setStreak] = useState(saved.streak || 0);
   const [dailyDone, setDailyDone] = useState(saved.dailyDone === todayKey());
-  const [screen, setScreen] = useState(saved.game ? 'game' : 'home');
-  const [game, setGame] = useState(saved.game || null);
+  const [screen, setScreen] = useState(playerName ? (restoredGame ? 'game' : 'home') : 'name');
+  const [game, setGame] = useState(restoredGame);
   const [modal, setModal] = useState(null);
   const [paused, setPaused] = useState(false);
+  const [leaderboardStatus, setLeaderboardStatus] = useState({ status: isLeaderboardConfigured ? 'idle' : 'offline', gameId: null });
+  const leaderboardAttemptRef = useRef(null);
   const t = (key) => COPY[language][key] || COPY.en[key] || key;
 
   useEffect(() => {
     saveSetting('language', language);
     document.documentElement.lang = language === 'zh-Hant' ? 'zh-Hant' : 'en';
   }, [language]);
+  useEffect(() => saveSetting('playerName', playerName), [playerName]);
   useEffect(() => saveSetting('soundOn', soundOn), [soundOn]);
   useEffect(() => saveSetting('hapticsOn', hapticsOn), [hapticsOn]);
   useEffect(() => saveSetting('bestScore', bestScore), [bestScore]);
@@ -336,14 +617,45 @@ function App() {
     if (game && screen === 'game') saveSetting('game', game);
   }, [game, screen]);
 
+  const submitGameScore = async (finishedGame) => {
+    if (!isLeaderboardConfigured) {
+      setLeaderboardStatus({ status: 'offline', gameId: finishedGame.gameId });
+      return;
+    }
+    setLeaderboardStatus({ status: 'submitting', gameId: finishedGame.gameId });
+    try {
+      await submitLeaderboardScore({ playerName, score: finishedGame.score, gameId: finishedGame.gameId });
+      setLeaderboardStatus({ status: 'submitted', gameId: finishedGame.gameId });
+      setGame((current) => current?.gameId === finishedGame.gameId ? { ...current, leaderboardSubmitted: true } : current);
+    } catch {
+      setLeaderboardStatus({ status: 'error', gameId: finishedGame.gameId });
+    }
+  };
+
+  useEffect(() => {
+    if (!game || !game.over || game.mode !== 'classic' || game.score <= 0 || game.leaderboardSubmitted) return;
+    if (leaderboardAttemptRef.current === game.gameId) return;
+    leaderboardAttemptRef.current = game.gameId;
+    void submitGameScore(game);
+  }, [game, playerName]);
+
   const startGame = (mode, restore = false) => {
+    if (!playerName) {
+      setScreen('name');
+      return;
+    }
     const next = restore && game?.mode === mode ? game : createGame(mode);
     setGame(next);
     setScreen('game');
     setPaused(false);
+    setLeaderboardStatus({ status: isLeaderboardConfigured ? 'idle' : 'offline', gameId: next.gameId });
   };
 
   const updateGame = (nextGame, keepSaved = false) => {
+    if (nextGame.gameId !== game?.gameId) {
+      leaderboardAttemptRef.current = null;
+      setLeaderboardStatus({ status: isLeaderboardConfigured ? 'idle' : 'offline', gameId: nextGame.gameId });
+    }
     setGame(nextGame);
     if (!keepSaved) setScreen('game');
     if (nextGame.score > bestScore) setBestScore(nextGame.score);
@@ -353,14 +665,34 @@ function App() {
     }
   };
 
+  const completeName = (nextName) => {
+    setPlayerName(nextName);
+    saveSetting('playerName', nextName);
+    setScreen('home');
+  };
+
+  const saveName = (nextName) => {
+    setPlayerName(nextName);
+    saveSetting('playerName', nextName);
+  };
+
+  const retryLeaderboard = () => {
+    if (!game) return;
+    leaderboardAttemptRef.current = null;
+    void submitGameScore(game);
+  };
+
   const home = () => { setScreen('home'); setPaused(false); setModal(null); };
 
   return (
     <div className="app-shell">
-      {screen === 'home' ? <HomeScreen t={t} bestScore={bestScore} streak={streak} hasSavedGame={Boolean(game && !game.over)} dailyDone={dailyDone} onStart={(restore) => startGame('classic', restore)} onDaily={() => startGame('daily')} onHowTo={() => setModal('how')} onSettings={() => setModal('settings')} /> : <GameScreen t={t} game={game} bestScore={bestScore} onHome={home} onRestart={updateGame} onPause={() => setPaused(true)} onHowTo={() => setModal('how')} onSettings={() => setModal('settings')} soundOn={soundOn} onToggleSound={() => setSoundOn((value) => !value)} />}
-      {paused && <Modal title={t('pause')} onClose={() => setPaused(false)}><div className="modal-buttons"><button className="primary-action" onClick={() => setPaused(false)}><Icon name="play" />{t('resume')}</button><button className="secondary-action" onClick={() => { if (window.confirm(t('confirmRestart'))) { startGame(game.mode); } }}><Icon name="refresh" />{t('restart')}</button><button className="ghost-action" onClick={home}><Icon name="home" />{t('home')}</button></div></Modal>}
+      {screen === 'name' && <NameGate t={t} initialName={playerName} onSubmit={completeName} />}
+      {screen === 'home' && <HomeScreen t={t} bestScore={bestScore} streak={streak} hasSavedGame={Boolean(game && !game.over)} dailyDone={dailyDone} onStart={(restore) => startGame('classic', restore)} onDaily={() => startGame('daily')} onHowTo={() => setModal('how')} onSettings={() => setModal('settings')} onLeaderboard={() => setModal('leaderboard')} />}
+      {screen === 'game' && game && <GameScreen t={t} game={game} playerName={playerName} bestScore={bestScore} onHome={home} onRestart={updateGame} onPause={() => setPaused(true)} onHowTo={() => setModal('how')} onSettings={() => setModal('settings')} onOpenLeaderboard={() => setModal('leaderboard')} soundOn={soundOn} onToggleSound={() => setSoundOn((value) => !value)} leaderboardStatus={leaderboardStatus} onRetryLeaderboard={retryLeaderboard} />}
+      {paused && game && <Modal title={t('pause')} onClose={() => setPaused(false)}><div className="modal-buttons"><button className="primary-action" onClick={() => setPaused(false)}><Icon name="play" />{t('resume')}</button><button className="secondary-action" onClick={() => { if (window.confirm(t('confirmRestart'))) { startGame(game.mode); } }}><Icon name="refresh" />{t('restart')}</button><button className="ghost-action" onClick={home}><Icon name="home" />{t('home')}</button></div></Modal>}
       {modal === 'how' && <Modal title={t('howTitle')} onClose={() => setModal(null)} wide><ol className="how-list">{[t('how1'), t('how2'), t('how3'), t('how4'), t('how5')].map((item, index) => <li key={item}><span>{index + 1}</span><p>{item}</p></li>)}</ol><button className="primary-action modal-close" onClick={() => setModal(null)}>{t('done')}</button></Modal>}
-      {modal === 'settings' && <Modal title={t('settings')} onClose={() => setModal(null)}><div className="settings-list"><button onClick={() => setSoundOn((value) => !value)}><span><Icon name={soundOn ? 'volume' : 'volumeOff'} />{t('sound')}</span><b>{soundOn ? t('on') : t('off')}</b></button><button onClick={() => setHapticsOn((value) => !value)}><span><Icon name="play" />{t('haptics')}</span><b>{hapticsOn ? t('on') : t('off')}</b></button><button onClick={() => { const next = language === 'zh-Hant' ? 'en' : 'zh-Hant'; setLanguage(next); }}><span><Icon name="globe" />{t('language')}</span><b>{language === 'zh-Hant' ? '繁中' : 'EN'}</b></button></div><button className="primary-action modal-close" onClick={() => setModal(null)}>{t('done')}</button></Modal>}
+      {modal === 'leaderboard' && <LeaderboardModal t={t} language={language} onClose={() => setModal(null)} />}
+      {modal === 'settings' && <SettingsModal t={t} language={language} playerName={playerName} soundOn={soundOn} hapticsOn={hapticsOn} onToggleSound={() => setSoundOn((value) => !value)} onToggleHaptics={() => setHapticsOn((value) => !value)} onToggleLanguage={() => setLanguage((value) => value === 'zh-Hant' ? 'en' : 'zh-Hant')} onSaveName={saveName} onClose={() => setModal(null)} />}
     </div>
   );
 }

@@ -35,6 +35,11 @@ function makeBoard() {
   return Array.from({ length: BOARD_SIZE * BOARD_SIZE }, () => EMPTY);
 }
 
+function makeGameId() {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') return crypto.randomUUID();
+  return `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+}
+
 function boardIndex(row, col) {
   return row * BOARD_SIZE + col;
 }
@@ -81,7 +86,16 @@ function makeTray(random, board = makeBoard()) {
 export function createGame(mode = 'classic') {
   const random = makeRng(mode === 'daily' ? dateSeed() : Math.floor(Math.random() * 0xffffffff));
   const board = makeBoard();
-  return { mode, board, tray: makeTray(random, board), score: 0, combo: 0, over: false };
+  return {
+    mode,
+    gameId: makeGameId(),
+    board,
+    tray: makeTray(random, board),
+    score: 0,
+    combo: 0,
+    over: false,
+    leaderboardSubmitted: false,
+  };
 }
 
 export function scoreTurn(placedCells, linesCleared, combo) {
