@@ -2,6 +2,8 @@
 
 以 `/Users/mulaguido/Documents/Codex/2026-12-07/block-blast-ios-claude/BlockGrid` 的 SwiftUI 版本為基礎，製作可在桌面與手機瀏覽器遊玩的 React/Vite 版本。
 
+Live demo: https://yulife1289-dev.github.io/blockgrid-web/
+
 ## 功能
 
 - 8×8 棋盤、固定方向 polyomino 方塊、三格待放托盤
