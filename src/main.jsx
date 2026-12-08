@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { BOARD_SIZE, COLORS, canPlace, cellsFor, createGame, placeTurn, todayKey } from './gameLogic.js';
+import { BOARD_SIZE, COLORS, canPlace, cellsFor, createGame, isDragGesture, nearestCell, placeTurn, todayKey } from './gameLogic.js';
 import { fetchLeaderboard, isLeaderboardConfigured, isValidPlayerName, MAX_PLAYER_NAME_LENGTH, normalizePlayerName, submitLeaderboardScore } from './leaderboard.js';
 import './styles.css';
 
@@ -211,7 +211,7 @@ function Board({ game, selectedPiece, previewOrigin, onHover, onPlace, flashCell
     return { state: valid ? 'valid' : 'invalid', cells };
   }, [game.board, previewOrigin, selectedPiece]);
   return (
-    <div className={`board-shell ${invalid ? 'board-shake' : ''}`}>
+    <div className={`board-shell ${invalid ? 'board-shake' : ''} ${isDragging ? 'board-active' : ''}`}>
       <div ref={boardRef} className="board" role="grid" aria-label="遊戲棋盤">
         {game.board.map((value, index) => {
           const row = Math.floor(index / BOARD_SIZE);
@@ -432,18 +432,21 @@ function HomeScreen({ t, bestScore, streak, hasSavedGame, dailyDone, onStart, on
 }
 
 function GameScreen({ t, game, playerName, bestScore, onHome, onRestart, onPause, onHowTo, onSettings, onOpenLeaderboard, soundOn, onToggleSound, leaderboardStatus, onRetryLeaderboard }) {
+  const DRAG_TOUCH_LIFT = 46; // px the ghost floats above a finger so the shape stays visible
   const [selectedPieceId, setSelectedPieceId] = useState(null);
-  const [dragState, setDragState] = useState(null);
-  const [dragPosition, setDragPosition] = useState(null);
+  const [dragState, setDragState] = useState(null); // { pieceId, pointerType } once past the move threshold
+  const [dragPosition, setDragPosition] = useState(null); // effective ghost point { x, y }
   const [previewOrigin, setPreviewOrigin] = useState(null);
+  const [tracking, setTracking] = useState(false);
   const [flashCells, setFlashCells] = useState(new Set());
   const [invalid, setInvalid] = useState(false);
   const [notice, setNotice] = useState('');
   const boardRef = useRef(null);
   const noticeTimer = useRef(null);
   const suppressClickRef = useRef(false);
+  const dragRef = useRef(null); // { pointerId, piece, pointerType, dragging, start }
   const selectedPiece = game.tray.find((piece) => piece.id === selectedPieceId) || null;
-  const draggingPiece = dragState ? game.tray.find((piece) => piece.id === dragState.pieceId) || dragState.piece : null;
+  const draggingPiece = dragState ? game.tray.find((piece) => piece.id === dragState.pieceId) || null : null;
   const activePiece = draggingPiece || selectedPiece;
   const shownBest = Math.max(bestScore, game.score);
 
@@ -457,16 +460,29 @@ function GameScreen({ t, game, playerName, bestScore, onHome, onRestart, onPause
     noticeTimer.current = window.setTimeout(() => setNotice(''), 1800);
   };
 
-  const getBoardCell = (clientX, clientY) => {
-    const cells = boardRef.current?.querySelectorAll('[data-board-cell]');
-    if (!cells) return null;
-    for (const cell of cells) {
-      const rect = cell.getBoundingClientRect();
-      if (clientX >= rect.left && clientX <= rect.right && clientY >= rect.top && clientY <= rect.bottom) {
-        return [Number(cell.dataset.row), Number(cell.dataset.col)];
-      }
-    }
-    return null;
+  // Touch lifts the effective point above the finger so the ghost and the landing
+  // cell agree; mouse stays under the cursor.
+  const effectivePoint = (event, pointerType) => (
+    pointerType === 'touch'
+      ? { x: event.clientX, y: event.clientY - DRAG_TOUCH_LIFT }
+      : { x: event.clientX, y: event.clientY }
+  );
+
+  // Nearest board cell for a drag point: clamps to the edge while within one cell
+  // of the board, returns null once further out so a drop there falls to the tray.
+  const dragCell = (point) => {
+    const board = boardRef.current;
+    const rect = board?.getBoundingClientRect();
+    if (!rect) return null;
+    const styles = window.getComputedStyle(board);
+    const gap = Math.max(parseFloat(styles.columnGap) || 0, parseFloat(styles.rowGap) || 0);
+    const padding = parseFloat(styles.paddingLeft) || 0;
+    const cellPitch = (rect.width - padding * 2 + gap) / BOARD_SIZE;
+    const tolerance = cellPitch;
+    const near = point.x >= rect.left - tolerance && point.x <= rect.right + tolerance
+      && point.y >= rect.top - tolerance && point.y <= rect.bottom + tolerance;
+    if (!near) return null;
+    return nearestCell(point, rect, { clamp: true, gap, padding });
   };
 
   const tryPlace = (row, col, pieceOverride = selectedPiece) => {
@@ -491,34 +507,59 @@ function GameScreen({ t, game, playerName, bestScore, onHome, onRestart, onPause
     else announce(`${t('placed')} · +${result.game.score - game.score}`);
   };
 
-  const updateDragPreview = (clientX, clientY) => {
-    setDragPosition({ x: clientX, y: clientY });
-    setPreviewOrigin(getBoardCell(clientX, clientY));
-  };
-
-  const finishDrag = (clientX, clientY) => {
-    const piece = draggingPiece;
-    const origin = getBoardCell(clientX, clientY);
-    if (piece && origin) {
-      suppressClickRef.current = true;
-      window.setTimeout(() => { suppressClickRef.current = false; }, 180);
-      tryPlace(origin[0], origin[1], piece);
-    } else if (piece) {
-      setSelectedPieceId(piece.id);
-      setPreviewOrigin(null);
-    }
+  const cleanupDrag = () => {
+    dragRef.current = null;
+    setTracking(false);
     setDragState(null);
     setDragPosition(null);
+    setPreviewOrigin(null);
+  };
+
+  const endDrag = (event) => {
+    const info = dragRef.current;
+    if (!info) return;
+    if (info.dragging) {
+      const origin = dragCell(effectivePoint(event, info.pointerType));
+      if (origin) {
+        suppressClickRef.current = true;
+        window.setTimeout(() => { suppressClickRef.current = false; }, 220);
+        tryPlace(origin[0], origin[1], info.piece); // runs exactly once per legal drop
+      } else {
+        setSelectedPieceId(info.piece.id); // dropped away from the board: keep it selected
+      }
+    }
+    cleanupDrag();
+  };
+
+  const cancelDrag = () => {
+    const info = dragRef.current;
+    if (info?.dragging) setSelectedPieceId(info.piece.id);
+    cleanupDrag();
   };
 
   useEffect(() => {
-    if (!dragState) return undefined;
-    const handleMove = (event) => updateDragPreview(event.clientX, event.clientY);
-    const handleUp = (event) => finishDrag(event.clientX, event.clientY);
-    const handleCancel = () => {
-      setDragState(null);
-      setDragPosition(null);
-      setPreviewOrigin(null);
+    if (!tracking) return undefined;
+    const handleMove = (event) => {
+      const info = dragRef.current;
+      if (!info || event.pointerId !== info.pointerId) return;
+      if (!info.dragging) {
+        if (!isDragGesture(info.start, { x: event.clientX, y: event.clientY })) return;
+        info.dragging = true;
+        setDragState({ pieceId: info.piece.id, pointerType: info.pointerType });
+      }
+      const point = effectivePoint(event, info.pointerType);
+      setDragPosition(point);
+      setPreviewOrigin(dragCell(point));
+    };
+    const handleUp = (event) => {
+      const info = dragRef.current;
+      if (!info || event.pointerId !== info.pointerId) return;
+      endDrag(event);
+    };
+    const handleCancel = (event) => {
+      const info = dragRef.current;
+      if (info && event.pointerId !== info.pointerId) return;
+      cancelDrag();
     };
     window.addEventListener('pointermove', handleMove);
     window.addEventListener('pointerup', handleUp);
@@ -528,13 +569,31 @@ function GameScreen({ t, game, playerName, bestScore, onHome, onRestart, onPause
       window.removeEventListener('pointerup', handleUp);
       window.removeEventListener('pointercancel', handleCancel);
     };
-  }, [dragState]);
+  }, [tracking]);
+
+  useEffect(() => {
+    const handleKey = (event) => {
+      if (event.key !== 'Escape') return;
+      if (dragRef.current) { cancelDrag(); return; }
+      setSelectedPieceId(null);
+      setPreviewOrigin(null);
+    };
+    window.addEventListener('keydown', handleKey);
+    return () => window.removeEventListener('keydown', handleKey);
+  }, []);
 
   const startDrag = (piece, event) => {
-    setSelectedPieceId(piece.id);
+    if (event.pointerType === 'mouse' && event.button !== 0) return;
+    setSelectedPieceId(piece.id); // a pure tap selects once; no ghost until the threshold is crossed
     setPreviewOrigin(null);
-    setDragPosition({ x: event.clientX, y: event.clientY });
-    setDragState({ pieceId: piece.id, piece });
+    dragRef.current = {
+      pointerId: event.pointerId,
+      piece,
+      pointerType: event.pointerType,
+      dragging: false,
+      start: { x: event.clientX, y: event.clientY },
+    };
+    setTracking(true);
   };
 
   const selectPiece = (piece) => {
@@ -573,7 +632,7 @@ function GameScreen({ t, game, playerName, bestScore, onHome, onRestart, onPause
           <button className="rail-home" onClick={onHome}><Icon name="home" size={18} />{t('home')}</button>
         </aside>
       </div>
-      {dragState && dragPosition && <div className="drag-ghost" style={{ left: dragPosition.x, top: dragPosition.y }} aria-hidden="true"><PieceShape piece={draggingPiece} /></div>}
+      {dragState && dragPosition && draggingPiece && <div className={`drag-ghost ghost-${dragState.pointerType}`} style={{ left: dragPosition.x, top: dragPosition.y }} aria-hidden="true"><PieceShape piece={draggingPiece} /></div>}
       <div className={`toast ${notice ? 'visible' : ''}`} role="status">{notice}</div>
       {game.over && <Modal title={t('gameOver')} onClose={onHome}><div className="gameover-content"><p className="modal-kicker">{playerName}</p><strong className="gameover-score">{game.score.toLocaleString()}</strong>{game.mode === 'classic' && <div className={`leaderboard-submit status-${leaderboardStatus.status}`}><span>{leaderboardStatus.status === 'submitting' ? t('submitting') : leaderboardStatus.status === 'submitted' ? t('submitted') : leaderboardStatus.status === 'error' ? t('submitFailed') : t('leaderboard')}</span>{leaderboardStatus.status === 'error' && <button className="ghost-action" onClick={onRetryLeaderboard}><Icon name="refresh" />{t('submitRetry')}</button>}{leaderboardStatus.status === 'offline' && <small>{t('leaderboardOffline')}</small>}</div>}<div className="modal-buttons"><button className="primary-action" onClick={() => onRestart(createGame(game.mode), false)}><Icon name="refresh" />{t('playAgain')}</button><button className="secondary-action" onClick={onHome}><Icon name="home" />{t('home')}</button></div></div></Modal>}
       {!game.over && <button className="pause-fab" onClick={onPause} aria-label={t('pause')}><Icon name="pause" /></button>}

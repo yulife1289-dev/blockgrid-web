@@ -48,6 +48,40 @@ export function cellsFor(piece, row, col) {
   return piece.shape.offsets.map(([rowOffset, colOffset]) => [row + rowOffset, col + colOffset]);
 }
 
+// Movement in px before a press-and-hold counts as a drag rather than a tap.
+export const DRAG_THRESHOLD = 7;
+
+export function isDragGesture(start, point, threshold = DRAG_THRESHOLD) {
+  return Math.hypot(point.x - start.x, point.y - start.y) >= threshold;
+}
+
+// Pure nearest-grid hit test. Uses the real cell pitch when CSS gap/padding are
+// supplied, so a pointer landing in a gap snaps to the nearest cell center.
+// Returns null when the pointer is off the board unless `clamp` is set (used
+// while dragging, so the preview sticks to the nearest edge cell).
+export function nearestCell(point, rect, options = {}) {
+  const { size = BOARD_SIZE, clamp = false, gap = 0, padding = 0 } = options;
+  if (!point || !rect || rect.width <= 0 || rect.height <= 0) return null;
+  const contentWidth = rect.width - padding * 2;
+  const contentHeight = rect.height - padding * 2;
+  const cellWidth = (contentWidth - gap * (size - 1)) / size;
+  const cellHeight = (contentHeight - gap * (size - 1)) / size;
+  if (cellWidth <= 0 || cellHeight <= 0) return null;
+  const right = Number.isFinite(rect.right) ? rect.right : rect.left + rect.width;
+  const bottom = Number.isFinite(rect.bottom) ? rect.bottom : rect.top + rect.height;
+  const colRaw = Math.round((point.x - rect.left - padding - cellWidth / 2) / (cellWidth + gap)) || 0;
+  const rowRaw = Math.round((point.y - rect.top - padding - cellHeight / 2) / (cellHeight + gap)) || 0;
+  const inside = point.x >= rect.left + padding && point.x <= right - padding
+    && point.y >= rect.top + padding && point.y <= bottom - padding;
+  if (clamp) {
+    const col = Math.min(size - 1, Math.max(0, colRaw));
+    const row = Math.min(size - 1, Math.max(0, rowRaw));
+    return [row, col];
+  }
+  if (!inside || rowRaw < 0 || rowRaw >= size || colRaw < 0 || colRaw >= size) return null;
+  return [rowRaw, colRaw];
+}
+
 export function canPlace(board, piece, row, col) {
   return cellsFor(piece, row, col).every(([cellRow, cellCol]) => (
     cellRow >= 0 && cellRow < BOARD_SIZE &&
