@@ -202,6 +202,7 @@ function PieceShape({ piece, small = false }) {
 }
 
 function Board({ game, selectedPiece, previewOrigin, onHover, onPlace, flashCells, invalid, boardRef, isDragging }) {
+  const [active, setActive] = useState([0, 0]); // roving tabindex: only this cell is tabbable
   const preview = useMemo(() => {
     if (!selectedPiece || !previewOrigin) return { state: null, cells: new Set() };
     const valid = canPlace(game.board, selectedPiece, previewOrigin[0], previewOrigin[1]);
@@ -210,26 +211,41 @@ function Board({ game, selectedPiece, previewOrigin, onHover, onPlace, flashCell
       .map(([row, col]) => `${row}-${col}`));
     return { state: valid ? 'valid' : 'invalid', cells };
   }, [game.board, previewOrigin, selectedPiece]);
+
+  const moveFocus = (event) => {
+    const deltas = { ArrowUp: [-1, 0], ArrowDown: [1, 0], ArrowLeft: [0, -1], ArrowRight: [0, 1] };
+    const delta = deltas[event.key];
+    if (!delta) return;
+    event.preventDefault(); // stop the page from scrolling on arrow keys
+    const nextRow = Math.min(BOARD_SIZE - 1, Math.max(0, active[0] + delta[0]));
+    const nextCol = Math.min(BOARD_SIZE - 1, Math.max(0, active[1] + delta[1]));
+    if (nextRow === active[0] && nextCol === active[1]) return;
+    setActive([nextRow, nextCol]);
+    boardRef.current?.querySelector(`[data-row="${nextRow}"][data-col="${nextCol}"]`)?.focus();
+  };
+
   return (
     <div className={`board-shell ${invalid ? 'board-shake' : ''} ${isDragging ? 'board-active' : ''}`}>
-      <div ref={boardRef} className="board" role="grid" aria-label="遊戲棋盤">
+      <div ref={boardRef} className="board" role="grid" aria-label="遊戲棋盤" onKeyDown={moveFocus}>
         {game.board.map((value, index) => {
           const row = Math.floor(index / BOARD_SIZE);
           const col = index % BOARD_SIZE;
           const key = `${row}-${col}`;
           const isPreview = preview.cells.has(key);
           const isFlash = flashCells.has(key);
+          const previewStatus = isPreview ? (preview.state === 'valid' ? '，可放置' : '，無法放置') : '';
           return (
             <button
               data-board-cell
               data-row={row}
               data-col={col}
-              className={`board-cell ${value >= 0 ? `filled ${COLORS[value]}` : ''} ${isPreview ? `preview preview-${preview.state} ${selectedPiece.color}` : ''} ${isFlash ? 'clear-flash' : ''}`}
+              className={`board-cell ${value >= 0 ? `filled ${COLORS[value]}` : ''} ${isPreview ? `preview preview-${preview.state}${value >= 0 ? ' preview-occupied' : ''}` : ''} ${isFlash ? 'clear-flash' : ''}`}
               key={key}
               role="gridcell"
-              aria-label={`${row + 1} 列 ${col + 1} 行${value >= 0 ? '，已填滿' : '，空白'}`}
+              tabIndex={row === active[0] && col === active[1] ? 0 : -1}
+              aria-label={`${row + 1} 列 ${col + 1} 行${value >= 0 ? '，已填滿' : '，空白'}${previewStatus}`}
               onMouseEnter={() => onHover(row, col)}
-              onFocus={() => onHover(row, col)}
+              onFocus={() => { setActive([row, col]); onHover(row, col); }}
               onClick={() => { if (!isDragging) onPlace(row, col); }}
             />
           );
@@ -632,7 +648,7 @@ function GameScreen({ t, game, playerName, bestScore, onHome, onRestart, onPause
           <button className="rail-home" onClick={onHome}><Icon name="home" size={18} />{t('home')}</button>
         </aside>
       </div>
-      {dragState && dragPosition && draggingPiece && <div className={`drag-ghost ghost-${dragState.pointerType}`} style={{ left: dragPosition.x, top: dragPosition.y }} aria-hidden="true"><PieceShape piece={draggingPiece} /></div>}
+      {dragState && dragPosition && draggingPiece && <div className={`drag-ghost ghost-${dragState.pointerType} ${previewOrigin !== null ? 'ghost-over-board' : ''}`} style={{ left: dragPosition.x, top: dragPosition.y }} aria-hidden="true"><PieceShape piece={draggingPiece} /></div>}
       <div className={`toast ${notice ? 'visible' : ''}`} role="status">{notice}</div>
       {game.over && <Modal title={t('gameOver')} onClose={onHome}><div className="gameover-content"><p className="modal-kicker">{playerName}</p><strong className="gameover-score">{game.score.toLocaleString()}</strong>{game.mode === 'classic' && <div className={`leaderboard-submit status-${leaderboardStatus.status}`}><span>{leaderboardStatus.status === 'submitting' ? t('submitting') : leaderboardStatus.status === 'submitted' ? t('submitted') : leaderboardStatus.status === 'error' ? t('submitFailed') : t('leaderboard')}</span>{leaderboardStatus.status === 'error' && <button className="ghost-action" onClick={onRetryLeaderboard}><Icon name="refresh" />{t('submitRetry')}</button>}{leaderboardStatus.status === 'offline' && <small>{t('leaderboardOffline')}</small>}</div>}<div className="modal-buttons"><button className="primary-action" onClick={() => onRestart(createGame(game.mode), false)}><Icon name="refresh" />{t('playAgain')}</button><button className="secondary-action" onClick={onHome}><Icon name="home" />{t('home')}</button></div></div></Modal>}
       {!game.over && <button className="pause-fab" onClick={onPause} aria-label={t('pause')}><Icon name="pause" /></button>}
