@@ -28,7 +28,7 @@ npm run dev
 
 ## 共享排行榜設定
 
-1. 在 Supabase 執行 `supabase/migrations/001_create_leaderboard.sql`。
+1. 依序套用 `supabase/migrations/001_create_leaderboard.sql` 與 `supabase/migrations/002_retention.sql`。
 2. 複製 `.env.example` 為 `.env.local`，填入 Supabase URL 與 anon key。
 3. GitHub Pages 部署時，在 repository secrets 設定 `VITE_SUPABASE_URL` 與 `VITE_SUPABASE_ANON_KEY`。
 
@@ -42,3 +42,28 @@ npm run build
 ```
 
 `design/blockgrid-web-concept.png` 是本次網頁版的視覺概念稿；遊戲核心規則位於 `src/gameLogic.js`，UI 組合位於 `src/main.jsx`。
+
+## 續玩與留存實驗
+
+首頁分別列出經典與每日進度。每局固定牌池、實驗組別與每日日期。未記錄日期的舊每日可繼續遊玩；既有暱稱、手牌、分數及連擊保留。每日在台灣時間 08:00 更新。線上首次載入並完成離線快取後，可以關網路繼續玩，重新連線會補送待傳紀錄。
+
+正式環境先套用 `supabase/migrations/002_retention.sql`，再部署網站。舊榜使用 `leaderboard_entries`，新版牌池使用 `leaderboard_entries_v2`。匿名事件獨立存放於 `telemetry_events`，瀏覽器僅能新增。分組以此瀏覽器的隨機識別碼固定；清除網站資料及更換裝置會被視為不同玩家。
+
+### 發布順序及判讀
+
+GitHub repository variables 於建置時生效。修改後重新執行 Deploy BlockGrid Web；未設定時採基準版本。已開局的設定會隨存檔保留。
+
+| 發布階段 | 設定 | 觀察指標 |
+| --- | --- | --- |
+| 全量續玩修復 | `VITE_EXPERIMENT_STAGE=baseline`，其餘採預設 | 收集七天基準。回首頁及重新整理都必須還原同一盤 |
+| 殘局重試 | `VITE_EXPERIMENT_STAGE=replay` | 有解終盤玩家中，24 小時內在另一場正式局落下第一塊的比例 |
+| 經克牌池 | `VITE_EXPERIMENT_STAGE=pool` | 首局落子後，24 小時內開始另一場正式局並落子的比例；同時看首局中途離開與手數 P90 |
+| 短程每日 | `VITE_EXPERIMENT_STAGE=daily` | 玩過每日後，下一個 UTC 日再玩每日的比例；追蹤達標、達標後續玩和第七日回訪 |
+
+三階段各自 50/50 固定分組，依序進行。要保留勝出設計，分別設定 `VITE_REPLAY_WINNER=on`、`VITE_POOL_WINNER=v2`、`VITE_DAILY_WINNER=on`。將實驗階段切回 baseline 可停止招募；將對應 winner 還原為 off 或 v1 會關閉後續新局的該功能。第二版的 20 手 5 線任務用正式引擎在建置時驗證未來 60 個 UTC 日期；試行或全量採用期間，每週一自動重建。超過已驗證日期範圍時，下一個每日局回到無限模式。
+
+資料庫擁有者執行 `supabase/retention-report.sql` 查看成熟群組；正式開始前記錄基準期間、每組目標人數與開始日。用 `node scripts/experiment-size.mjs 0.25` 將實際基準比例換成每組目標人數，例如基準 25% 時每組 1,251 人（雙側 α=0.05、檢定力 80%、可偵測提升 5 個百分點）。滿 14 天且達預定樣本後以兩比例差的雙側 95% 信賴區間判讀；下界大於 0 且中途離開率未惡化，才推廣。到第 28 天仍不足則記錄「資料不足」。D1、D7 以 UTC 日曆日計算，等待相應觀察窗結束才結算。測試環境使用隔離資料及瀏覽器設定檔。
+
+### 驗收
+
+`npm test` 包含十個真實終盤的九個可解案例與一個無解案例，以及每日解題路徑回放。以 `npx playwright install chromium` 安裝測試瀏覽器後執行 `npm run test:e2e`，在桌面鍵盤及行動觸控模式驗收正式建置。有 Docker 的環境可執行 `scripts/test-db.sh`，在獨立 PostgreSQL 16 實例驗證遷移、權限、排行榜分流與報表。經典進階方向與 3×3 留待獨立實驗，本次以三種短條驗證牌池改動。

@@ -1,7 +1,14 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { BOARD_SIZE, COLORS, canPlace, cellsFor, createGame, isDragGesture, nearestCell, placeTurn, todayKey } from './gameLogic.js';
-import { fetchLeaderboard, isLeaderboardConfigured, isValidPlayerName, MAX_PLAYER_NAME_LENGTH, normalizePlayerName, submitLeaderboardScore } from './leaderboard.js';
+import { BOARD_SIZE, createGame, isDragGesture, nearestCell, placeTurn, solveRack, todayKey } from './gameLogic.js';
+import { isLeaderboardConfigured, isValidPlayerName, MAX_PLAYER_NAME_LENGTH, normalizePlayerName } from './leaderboard.js';
+import { activeGame, loadProgress, recordCredit, saveGame, setActive } from './retentionState.js';
+import { newOptions } from './rollout.js';
+import { flushEvents, trackEvent } from './telemetry.js';
+import { flushScores, queueScore } from './scoreQueue.js';
+import {
+  Board, ClassicEndModal, DailyEndModal, Icon, LeaderboardModal, Modal, PieceShape, PieceTray, ReplayPractice, dailyRefreshText,
+} from './RetentionViews.jsx';
 import './styles.css';
 
 const COPY = {
@@ -59,6 +66,9 @@ const COPY = {
     leaderboard: '排行榜',
     leaderboardTitle: '經典排行榜',
     leaderboardDescription: '所有玩家共享的最高分排名。',
+    leaderboardVersion: '規則版本',
+    v1Label: '原始規則',
+    v2Label: '新規則',
     leaderboardRank: '名次',
     leaderboardPlayer: '玩家',
     leaderboardScore: '分數',
@@ -73,6 +83,27 @@ const COPY = {
     submitFailed: '分數送出失敗',
     submitRetry: '重新送出',
     editName: '修改名稱',
+    // retention views
+    practice: '重試最後三塊',
+    practiceUsedNote: '已使用練習',
+    practiceTitle: '重玩這手牌',
+    practiceIntro: '用相同的方塊再試一次，不計分、不上傳排行榜。',
+    hint: '顯示提示',
+    practiceSuccess: '成功放入！這手牌是能解的。',
+    practiceFail: '剩餘方塊已無處可放。',
+    correctMove: '正確解法',
+    dailyComplete: '每日挑戰完成',
+    goalReachedMsg: '已達成今日目標！',
+    dailyGoalLabel: '目標',
+    dailyProgress: '進度',
+    keepPlaying: '繼續挑戰',
+    finish: '完成',
+    retryDaily: '重試挑戰',
+    legacyDaily: '先前的每日挑戰',
+    previousDays: '先前的挑戰',
+    resumeDay: '繼續',
+    metricsNotice: '我們只收集匿名的遊玩統計（不含名稱或棋盤內容），用來改善遊戲。',
+    gotIt: '知道了',
   },
   en: {
     appTitle: 'BlockGrid',
@@ -128,6 +159,9 @@ const COPY = {
     leaderboard: 'Leaderboard',
     leaderboardTitle: 'Classic leaderboard',
     leaderboardDescription: 'The highest scores shared by every player.',
+    leaderboardVersion: 'Rule set',
+    v1Label: 'Original',
+    v2Label: 'New rules',
     leaderboardRank: 'Rank',
     leaderboardPlayer: 'Player',
     leaderboardScore: 'Score',
@@ -142,12 +176,35 @@ const COPY = {
     submitFailed: 'Score submission failed',
     submitRetry: 'Try again',
     editName: 'Edit name',
+    // retention views
+    practice: 'Retry the last three pieces',
+    practiceUsedNote: 'Practice used',
+    practiceTitle: 'Replay this rack',
+    practiceIntro: 'Try the same pieces again. Not scored, never submitted.',
+    hint: 'Show hint',
+    practiceSuccess: 'Placed it! This rack was solvable.',
+    practiceFail: 'The remaining pieces no longer fit.',
+    correctMove: 'Correct move',
+    dailyComplete: 'Daily complete',
+    goalReachedMsg: "Today's goal reached!",
+    dailyGoalLabel: 'Goal',
+    dailyProgress: 'Progress',
+    keepPlaying: 'Keep playing',
+    finish: 'Finish',
+    retryDaily: 'Retry challenge',
+    legacyDaily: 'Earlier daily challenge',
+    previousDays: 'Earlier challenges',
+    resumeDay: 'Resume',
+    metricsNotice: 'We collect only anonymous play stats (no names or board contents) to improve the game.',
+    gotIt: 'Got it',
   },
 };
 
+const SETTINGS_KEY = 'blockgrid-settings';
+
 function loadSavedState() {
   try {
-    return JSON.parse(localStorage.getItem('blockgrid-settings') || '{}');
+    return JSON.parse(localStorage.getItem(SETTINGS_KEY) || '{}');
   } catch {
     return {};
   }
@@ -155,26 +212,25 @@ function loadSavedState() {
 
 function saveSetting(key, value) {
   const current = loadSavedState();
-  localStorage.setItem('blockgrid-settings', JSON.stringify({ ...current, [key]: value }));
+  try {
+    localStorage.setItem(SETTINGS_KEY, JSON.stringify({ ...current, [key]: value }));
+  } catch { /* storage full/disabled — session stays playable */ }
 }
 
-function Icon({ name, size = 20 }) {
-  const paths = {
-    help: <><circle cx="12" cy="12" r="9" /><path d="M9.8 9a2.3 2.3 0 1 1 3.75 1.8c-.9.7-1.55 1.1-1.55 2.35" /><path d="M12 16.3h.01" /></>,
-    settings: <><path d="M12 8.6a3.4 3.4 0 1 0 0 6.8 3.4 3.4 0 0 0 0-6.8Z" /><path d="m19.4 15 .9 1.55-1.9 1.9-1.55-.9a7.3 7.3 0 0 1-1.45.6l-.45 1.75h-2.7l-.45-1.75a7.3 7.3 0 0 1-1.45-.6l-1.55.9-1.9-1.9.9-1.55a7.3 7.3 0 0 1-.6-1.45L5.45 13.1v-2.7l1.75-.45c.16-.5.36-.98.6-1.45l-.9-1.55 1.9-1.9 1.55.9c.46-.24.95-.44 1.45-.6l.45-1.75h2.7l.45 1.75c.5.16.98.36 1.45.6l1.55-.9 1.9 1.9-.9 1.55c.24.47.44.95.6 1.45l1.75.45v2.7l-1.75.45a7.3 7.3 0 0 1-.6 1.45Z" /></>,
-    volume: <><path d="M5 10v4h3l4 3V7l-4 3H5Z" /><path d="M16 9.2a4 4 0 0 1 0 5.6M18.5 6.8a7.4 7.4 0 0 1 0 10.4" /></>,
-    volumeOff: <><path d="M5 10v4h3l4 3V7l-4 3H5Z" /><path d="m17 10 4 4m0-4-4 4" /></>,
-    pause: <><circle cx="12" cy="12" r="9" /><path d="M10 9v6M14 9v6" /></>,
-    play: <><circle cx="12" cy="12" r="9" /><path d="m10.5 8.8 5.2 3.2-5.2 3.2V8.8Z" /></>,
-    arrow: <><path d="M5 12h13M13 7l5 5-5 5" /></>,
-    refresh: <><path d="M19 8V4m0 0h-4m4 0-3.2 3.2A7 7 0 1 0 19 14" /></>,
-    home: <><path d="m4 11 8-7 8 7" /><path d="M6.5 10v9h11v-9M10 19v-5h4v5" /></>,
-    calendar: <><rect x="4" y="5.5" width="16" height="14" rx="2" /><path d="M8 3.8v3.4M16 3.8v3.4M4 9.5h16M8 13h.01M12 13h.01M16 13h.01M8 16.5h.01M12 16.5h.01" /></>,
-    close: <><path d="m6 6 12 12M18 6 6 18" /></>,
-    globe: <><circle cx="12" cy="12" r="9" /><path d="M3.5 12h17M12 3c2.2 2.4 3.2 5.4 3.2 9s-1 6.6-3.2 9c-2.2-2.4-3.2-5.4-3.2-9S9.8 5.4 12 3Z" /></>,
-    trophy: <><path d="M8 4h8v4.4a4 4 0 0 1-8 0V4Z" /><path d="M8 6H5.5v1.4A3.6 3.6 0 0 0 9 11M16 6h2.5v1.4A3.6 3.6 0 0 1 15 11M12 12.5V17M8.5 20h7M10 17h4" /></>,
-  };
-  return <svg className="icon" width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{paths[name]}</svg>;
+// Which best-score bucket a game counts toward (mirrors retentionState).
+function bucketOf(game) {
+  return game.mode === 'daily' ? 'daily' : game.ruleVersion === 'v2' ? 'v2' : 'v1';
+}
+
+// Build an official game with pinned experiment arm/stage, seed and rule.
+// Classic never takes a seedKey, so each new classic run is fresh.
+function buildGame(mode, challengeDate) {
+  const opts = newOptions(mode, challengeDate);
+  const createOptions = mode === 'classic'
+    ? { ruleVersion: opts.ruleVersion }
+    : { ruleVersion: opts.ruleVersion, challengeDate: opts.challengeDate, dailyGoal: opts.dailyGoal, seedKey: opts.seedKey };
+  const base = createGame(mode, createOptions);
+  return { ...base, experiment: opts.experiment, replayEnabled: opts.replayEnabled };
 }
 
 function Logo({ onClick }) {
@@ -183,113 +239,6 @@ function Logo({ onClick }) {
       <span className="brand-mark" aria-hidden="true"><i /><i /><i /><i /></span>
       <span className="brand-name"><strong>Block</strong>Grid</span>
     </button>
-  );
-}
-
-function PieceShape({ piece, small = false }) {
-  const maxRow = Math.max(...piece.shape.offsets.map(([row]) => row));
-  const maxCol = Math.max(...piece.shape.offsets.map(([, col]) => col));
-  const cells = new Set(piece.shape.offsets.map(([row, col]) => `${row}-${col}`));
-  return (
-    <span className={`piece-shape ${small ? 'piece-shape-small' : ''}`} style={{ '--piece-rows': maxRow + 1, '--piece-cols': maxCol + 1 }}>
-      {Array.from({ length: (maxRow + 1) * (maxCol + 1) }, (_, index) => {
-        const row = Math.floor(index / (maxCol + 1));
-        const col = index % (maxCol + 1);
-        return <span key={`${row}-${col}`} className={cells.has(`${row}-${col}`) ? `piece-block ${piece.color}` : 'piece-gap'} />;
-      })}
-    </span>
-  );
-}
-
-function Board({ game, selectedPiece, previewOrigin, onHover, onPlace, flashCells, invalid, boardRef, isDragging }) {
-  const [active, setActive] = useState([0, 0]); // roving tabindex: only this cell is tabbable
-  const preview = useMemo(() => {
-    if (!selectedPiece || !previewOrigin) return { state: null, cells: new Set() };
-    const valid = canPlace(game.board, selectedPiece, previewOrigin[0], previewOrigin[1]);
-    const cells = new Set(cellsFor(selectedPiece, previewOrigin[0], previewOrigin[1])
-      .filter(([row, col]) => row >= 0 && row < BOARD_SIZE && col >= 0 && col < BOARD_SIZE)
-      .map(([row, col]) => `${row}-${col}`));
-    return { state: valid ? 'valid' : 'invalid', cells };
-  }, [game.board, previewOrigin, selectedPiece]);
-
-  const moveFocus = (event) => {
-    const deltas = { ArrowUp: [-1, 0], ArrowDown: [1, 0], ArrowLeft: [0, -1], ArrowRight: [0, 1] };
-    const delta = deltas[event.key];
-    if (!delta) return;
-    event.preventDefault(); // stop the page from scrolling on arrow keys
-    const nextRow = Math.min(BOARD_SIZE - 1, Math.max(0, active[0] + delta[0]));
-    const nextCol = Math.min(BOARD_SIZE - 1, Math.max(0, active[1] + delta[1]));
-    if (nextRow === active[0] && nextCol === active[1]) return;
-    setActive([nextRow, nextCol]);
-    boardRef.current?.querySelector(`[data-row="${nextRow}"][data-col="${nextCol}"]`)?.focus();
-  };
-
-  return (
-    <div className={`board-shell ${invalid ? 'board-shake' : ''} ${isDragging ? 'board-active' : ''}`}>
-      <div ref={boardRef} className="board" role="grid" aria-label="遊戲棋盤" onKeyDown={moveFocus}>
-        {game.board.map((value, index) => {
-          const row = Math.floor(index / BOARD_SIZE);
-          const col = index % BOARD_SIZE;
-          const key = `${row}-${col}`;
-          const isPreview = preview.cells.has(key);
-          const isFlash = flashCells.has(key);
-          const previewStatus = isPreview ? (preview.state === 'valid' ? '，可放置' : '，無法放置') : '';
-          return (
-            <button
-              data-board-cell
-              data-row={row}
-              data-col={col}
-              className={`board-cell ${value >= 0 ? `filled ${COLORS[value]}` : ''} ${isPreview ? `preview preview-${preview.state}${value >= 0 ? ' preview-occupied' : ''}` : ''} ${isFlash ? 'clear-flash' : ''}`}
-              key={key}
-              role="gridcell"
-              tabIndex={row === active[0] && col === active[1] ? 0 : -1}
-              aria-label={`${row + 1} 列 ${col + 1} 行${value >= 0 ? '，已填滿' : '，空白'}${previewStatus}`}
-              onMouseEnter={() => onHover(row, col)}
-              onFocus={() => { setActive([row, col]); onHover(row, col); }}
-              onClick={() => { if (!isDragging) onPlace(row, col); }}
-            />
-          );
-        })}
-      </div>
-    </div>
-  );
-}
-
-function PieceTray({ tray, selectedPieceId, draggingPieceId, onSelect, onDragStart }) {
-  return (
-    <div className="tray" aria-label="可用方塊">
-      {tray.map((piece) => {
-        const selected = selectedPieceId === piece.id;
-        return (
-          <button
-            key={piece.id}
-            className={`tray-piece ${selected ? 'selected' : ''} ${draggingPieceId === piece.id ? 'dragging' : ''}`}
-            onClick={() => onSelect(piece)}
-            onPointerDown={(event) => {
-              if (event.pointerType === 'mouse' && event.button !== 0) return;
-              event.preventDefault();
-              onDragStart(piece, event);
-            }}
-            aria-pressed={selected}
-            aria-grabbed={draggingPieceId === piece.id}
-            aria-label={`選取 ${piece.shape.id} 方塊`}
-          >
-            <PieceShape piece={piece} />
-          </button>
-        );
-      })}
-    </div>
-  );
-}
-
-function Modal({ children, title, onClose, wide = false }) {
-  return (
-    <div className="modal-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}>
-      <section className={`modal ${wide ? 'modal-wide' : ''}`} role="dialog" aria-modal="true" aria-label={title}>
-        <div className="modal-heading"><h2>{title}</h2><button className="icon-button" onClick={onClose} aria-label="關閉"><Icon name="close" /></button></div>
-        {children}
-      </section>
-    </div>
   );
 }
 
@@ -338,59 +287,6 @@ function NameGate({ t, initialName, onSubmit }) {
   );
 }
 
-function LeaderboardModal({ t, language, onClose }) {
-  const [status, setStatus] = useState(isLeaderboardConfigured ? 'loading' : 'offline');
-  const [entries, setEntries] = useState([]);
-
-  const load = async () => {
-    if (!isLeaderboardConfigured) {
-      setStatus('offline');
-      return;
-    }
-    setStatus('loading');
-    try {
-      setEntries(await fetchLeaderboard());
-      setStatus('ready');
-    } catch {
-      setStatus('error');
-    }
-  };
-
-  useEffect(() => { load(); }, []);
-
-  const formattedDate = (value) => {
-    if (!value) return '—';
-    return new Intl.DateTimeFormat(language === 'zh-Hant' ? 'zh-TW' : 'en-US', { month: 'short', day: 'numeric' }).format(new Date(value));
-  };
-
-  return (
-    <Modal title={t('leaderboardTitle')} onClose={onClose} wide>
-      <div className="leaderboard-content">
-        <p className="leaderboard-description"><Icon name="trophy" size={19} />{t('leaderboardDescription')}</p>
-        {status === 'offline' && <div className="leaderboard-state"><Icon name="settings" size={22} /><p>{t('leaderboardOffline')}</p></div>}
-        {status === 'loading' && <div className="leaderboard-state"><span className="loading-dot" /><p>{t('loading')}</p></div>}
-        {status === 'error' && <div className="leaderboard-state"><p>{t('leaderboardError')}</p><button className="secondary-action" onClick={load}><Icon name="refresh" />{t('retry')}</button></div>}
-        {status === 'ready' && entries.length === 0 && <div className="leaderboard-state"><p>{t('noScores')}</p></div>}
-        {status === 'ready' && entries.length > 0 && (
-          <>
-            <div className="leaderboard-head"><span>{t('leaderboardRank')}</span><span>{t('leaderboardPlayer')}</span><span>{t('leaderboardScore')}</span><span>{t('leaderboardDate')}</span></div>
-            <ol className="leaderboard-list">
-              {entries.map((entry, index) => (
-                <li key={entry.id || `${entry.playerName}-${entry.score}-${index}`}>
-                  <span className={`leaderboard-rank rank-${index + 1}`}>{index + 1}</span>
-                  <strong>{entry.playerName}</strong>
-                  <b>{entry.score.toLocaleString()}</b>
-                  <time dateTime={entry.createdAt}>{formattedDate(entry.createdAt)}</time>
-                </li>
-              ))}
-            </ol>
-          </>
-        )}
-      </div>
-    </Modal>
-  );
-}
-
 function SettingsModal({ t, language, playerName, soundOn, hapticsOn, onToggleSound, onToggleHaptics, onToggleLanguage, onSaveName, onClose }) {
   const [draftName, setDraftName] = useState(playerName);
   const [nameError, setNameError] = useState('');
@@ -424,7 +320,63 @@ function SettingsModal({ t, language, playerName, soundOn, hapticsOn, onToggleSo
   );
 }
 
-function HomeScreen({ t, bestScore, streak, hasSavedGame, dailyDone, onStart, onDaily, onHowTo, onSettings, onLeaderboard }) {
+// Daily hub: resume/retry today plus any earlier unfinished days (kept in their
+// own slots so a new day never clears them). Legacy date-less dailies show too.
+function DailyModal({ t, language, progress, onPlay, onResume, onRetry, onClose }) {
+  const today = todayKey();
+  const slots = progress.slots.daily || {};
+  const todayGame = slots[today];
+  const todayUnfinished = todayGame && !todayGame.over;
+  const todayDone = progress.completedDates.includes(today);
+
+  const dayLabel = (key) => {
+    if (key === 'legacy') return t('legacyDaily');
+    return new Intl.DateTimeFormat(language === 'zh-Hant' ? 'zh-TW' : 'en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' }).format(new Date(key+'T12:00:00Z'));
+  };
+
+  const earlier = Object.entries(slots)
+    .filter(([key]) => key !== today)
+    .sort((a, b) => (a[0] < b[0] ? 1 : -1)); // most recent first; 'legacy' sinks last
+
+  return (
+    <Modal title={t('daily')} onClose={onClose} wide>
+      <div className="daily-hub">
+        <p className="leaderboard-description"><Icon name="calendar" size={19} />{t('dailyDescription')}</p>
+        <button className="daily-action" onClick={() => (todayUnfinished ? onResume(todayGame) : onPlay(today))}>
+          <Icon name="calendar" />
+          <span>
+            <strong>{todayDone ? t('dailyDone') : t('dailyToday')}</strong>
+            <small>{dailyRefreshText(language)}</small>
+          </span>
+          <Icon name={todayUnfinished ? 'play' : 'arrow'} size={18} />
+        </button>
+        {earlier.length > 0 && (
+          <div className="daily-earlier">
+            <span className="daily-earlier-label">{t('previousDays')}</span>
+            {earlier.map(([key, g]) => {
+              const finished = g.over;
+              const canRetry = finished && key !== 'legacy'; // legacy has no seed to replay
+              return (
+                <button
+                  key={key}
+                  className="daily-row"
+                  onClick={() => (finished ? (canRetry ? onRetry(key) : onClose()) : onResume(g))}
+                  disabled={finished && !canRetry}
+                >
+                  <span className="daily-row-name">{dayLabel(key)}</span>
+                  <b>{g.score.toLocaleString()}</b>
+                  <span className="daily-row-cta">{finished ? (canRetry ? t('retryDaily') : t('dailyDone')) : t('resumeDay')}</span>
+                </button>
+              );
+            })}
+          </div>
+        )}
+      </div>
+    </Modal>
+  );
+}
+
+function HomeScreen({ t, bestScore, streak, progress, dailyDone, onContinue, onNewClassic, onDaily, onHowTo, onSettings, onLeaderboard }) {
   return (
     <main className="home-screen page-wrap">
       <div className="home-intro">
@@ -437,8 +389,12 @@ function HomeScreen({ t, bestScore, streak, hasSavedGame, dailyDone, onStart, on
         <div><strong>{streak}</strong><span>{t('streak')}</span></div>
       </div>
       <div className="home-actions">
-        {hasSavedGame ? <button className="primary-action" onClick={() => onStart(true)}><Icon name="play" />{t('continue')}</button> : <button className="primary-action" onClick={() => onStart(false)}><Icon name="play" />{t('play')}</button>}
-        {hasSavedGame && <button className="secondary-action" onClick={() => onStart(false)}><Icon name="refresh" />{t('newGame')}</button>}
+        {progress.slots.classic && !progress.slots.classic.over ? <>
+          <button className="primary-action" onClick={() => onContinue(progress.slots.classic)}><Icon name="play" />{t('classic')} · {t('continue')} · {progress.slots.classic.score.toLocaleString()}</button>
+          <button className="secondary-action" onClick={onNewClassic}><Icon name="refresh" />{t('newGame')}</button>
+        </> : <button className="primary-action" onClick={onNewClassic}><Icon name="play" />{t('play')}</button>}
+        {Object.entries(progress.slots.daily).filter(([,g]) => !g.over).sort(([a],[b]) => b.localeCompare(a)).map(([key,g]) =>
+          <button key={key} className="secondary-action" onClick={() => onContinue(g)}><Icon name="play" />{t('daily')} · {t('continue')} · {g.score.toLocaleString()} <small>{key === 'legacy' ? t('legacyDaily') : key}</small></button>)}
         <button className="daily-action" onClick={onDaily}><Icon name="calendar" /><span><strong>{dailyDone ? t('dailyDone') : t('daily')}</strong><small>{t('dailyDescription')}</small></span><Icon name="arrow" size={18} /></button>
         <div className="home-sub-actions"><button className="ghost-action" onClick={onHowTo}><Icon name="help" />{t('howToPlay')}</button><button className="ghost-action" onClick={onLeaderboard}><Icon name="trophy" />{t('leaderboard')}</button><button className="ghost-action" onClick={onSettings}><Icon name="settings" />{t('settings')}</button></div>
       </div>
@@ -447,7 +403,11 @@ function HomeScreen({ t, bestScore, streak, hasSavedGame, dailyDone, onStart, on
   );
 }
 
-function GameScreen({ t, game, playerName, bestScore, onHome, onRestart, onPause, onHowTo, onSettings, onOpenLeaderboard, soundOn, onToggleSound, leaderboardStatus, onRetryLeaderboard }) {
+function GameScreen({
+  t, language, game, playerName, bestScore, onHome, onUpdate, onRestartGame, onPause, onHowTo, onSettings,
+  onOpenLeaderboard, soundOn, onToggleSound, leaderboardStatus, onRetryLeaderboard,
+  onPractice, onContinueDaily, onFinishDaily, dailyContinued,
+}) {
   const DRAG_TOUCH_LIFT = 46; // px the ghost floats above a finger so the shape stays visible
   const [selectedPieceId, setSelectedPieceId] = useState(null);
   const [dragState, setDragState] = useState(null); // { pieceId, pointerType } once past the move threshold
@@ -476,16 +436,12 @@ function GameScreen({ t, game, playerName, bestScore, onHome, onRestart, onPause
     noticeTimer.current = window.setTimeout(() => setNotice(''), 1800);
   };
 
-  // Touch lifts the effective point above the finger so the ghost and the landing
-  // cell agree; mouse stays under the cursor.
   const effectivePoint = (event, pointerType) => (
     pointerType === 'touch'
       ? { x: event.clientX, y: event.clientY - DRAG_TOUCH_LIFT }
       : { x: event.clientX, y: event.clientY }
   );
 
-  // Nearest board cell for a drag point: clamps to the edge while within one cell
-  // of the board, returns null once further out so a drop there falls to the tray.
   const dragCell = (point) => {
     const board = boardRef.current;
     const rect = board?.getBoundingClientRect();
@@ -518,7 +474,7 @@ function GameScreen({ t, game, playerName, bestScore, onHome, onRestart, onPause
     setSelectedPieceId(null);
     setPreviewOrigin(null);
     window.setTimeout(() => setFlashCells(new Set()), 480);
-    onRestart(result.game, true);
+    onUpdate(result.game);
     if (result.linesCleared) announce(`${t('clear')} ${result.linesCleared} · +${result.game.score - game.score}`);
     else announce(`${t('placed')} · +${result.game.score - game.score}`);
   };
@@ -618,6 +574,9 @@ function GameScreen({ t, game, playerName, bestScore, onHome, onRestart, onPause
     setPreviewOrigin(null);
   };
 
+  const classicEnd = game.over && game.mode === 'classic';
+  const dailyEnd = game.mode === 'daily' && (game.over || (game.goalReached && !dailyContinued));
+
   return (
     <main className="game-page page-wrap">
       <div className="game-header">
@@ -635,6 +594,7 @@ function GameScreen({ t, game, playerName, bestScore, onHome, onRestart, onPause
       <div className="game-layout">
         <section className="play-column">
           <div className="mobile-scorebar"><div><span>{t('score')}</span><strong>{game.score.toLocaleString()}</strong></div><div><span>{t('best')}</span><strong>{shownBest.toLocaleString()}</strong></div>{game.combo > 1 && <b>連擊 {game.combo}</b>}</div>
+          {game.mode === 'daily' && game.dailyGoal && <div className="turn-hint" role="status">{language === 'zh-Hant' ? `消線 ${Math.min(game.lines || 0,5)}/5 · 剩餘 ${Math.max(0,20-(game.moves || 0))} 手` : `Lines ${Math.min(game.lines || 0,5)}/5 · ${Math.max(0,20-(game.moves || 0))} moves left`}</div>}
           <Board game={game} selectedPiece={activePiece} previewOrigin={previewOrigin} onHover={(row, col) => { if (!dragState) setPreviewOrigin([row, col]); }} onPlace={(row, col) => { if (!suppressClickRef.current) tryPlace(row, col); }} flashCells={flashCells} invalid={invalid} boardRef={boardRef} isDragging={Boolean(dragState)} />
           <div className="turn-hint"><span className="turn-dot" />{game.over ? t('gameOver') : (dragState ? t('dragHint') : t('placeHint'))}</div>
           <PieceTray tray={game.tray} selectedPieceId={selectedPieceId} draggingPieceId={dragState?.pieceId} onSelect={selectPiece} onDragStart={startDrag} />
@@ -650,7 +610,33 @@ function GameScreen({ t, game, playerName, bestScore, onHome, onRestart, onPause
       </div>
       {dragState && dragPosition && draggingPiece && <div className={`drag-ghost ghost-${dragState.pointerType} ${previewOrigin !== null ? 'ghost-over-board' : ''}`} style={{ left: dragPosition.x, top: dragPosition.y }} aria-hidden="true"><PieceShape piece={draggingPiece} /></div>}
       <div className={`toast ${notice ? 'visible' : ''}`} role="status">{notice}</div>
-      {game.over && <Modal title={t('gameOver')} onClose={onHome}><div className="gameover-content"><p className="modal-kicker">{playerName}</p><strong className="gameover-score">{game.score.toLocaleString()}</strong>{game.mode === 'classic' && <div className={`leaderboard-submit status-${leaderboardStatus.status}`}><span>{leaderboardStatus.status === 'submitting' ? t('submitting') : leaderboardStatus.status === 'submitted' ? t('submitted') : leaderboardStatus.status === 'error' ? t('submitFailed') : t('leaderboard')}</span>{leaderboardStatus.status === 'error' && <button className="ghost-action" onClick={onRetryLeaderboard}><Icon name="refresh" />{t('submitRetry')}</button>}{leaderboardStatus.status === 'offline' && <small>{t('leaderboardOffline')}</small>}</div>}<div className="modal-buttons"><button className="primary-action" onClick={() => onRestart(createGame(game.mode), false)}><Icon name="refresh" />{t('playAgain')}</button><button className="secondary-action" onClick={onHome}><Icon name="home" />{t('home')}</button></div></div></Modal>}
+      {classicEnd && (
+        <ClassicEndModal
+          t={t}
+          game={game}
+          playerName={playerName}
+          bestScore={bestScore}
+          leaderboardStatus={leaderboardStatus}
+          onRetryLeaderboard={onRetryLeaderboard}
+          onPlayAgain={onRestartGame}
+          onHome={onHome}
+          onPractice={onPractice}
+          eligible={Boolean(solveRack(game.lastRack))}
+          arm={game.replayEnabled ? 'B' : 'A'}
+          practiceUsed={Boolean(game.practiceUsed)}
+        />
+      )}
+      {dailyEnd && (
+        <DailyEndModal
+          t={t}
+          language={language}
+          game={game}
+          onContinue={onContinueDaily}
+          onFinish={onFinishDaily}
+          onRetry={onRestartGame}
+          onHome={onHome}
+        />
+      )}
       {!game.over && <button className="pause-fab" onClick={onPause} aria-label={t('pause')}><Icon name="pause" /></button>}
     </main>
   );
@@ -658,25 +644,26 @@ function GameScreen({ t, game, playerName, bestScore, onHome, onRestart, onPause
 
 function App() {
   const saved = useMemo(loadSavedState, []);
-  const restoredGame = saved.game ? {
-    ...saved.game,
-    gameId: saved.game.gameId || `legacy-${Date.now()}-${Math.random().toString(36).slice(2)}`,
-    leaderboardSubmitted: saved.game.leaderboardSubmitted === true,
-  } : null;
+  const classicOptions = useMemo(() => newOptions('classic'), []);
+  const [progress, setProgress] = useState(loadProgress);
   const [language, setLanguage] = useState(saved.language || 'zh-Hant');
   const [playerName, setPlayerName] = useState(normalizePlayerName(saved.playerName || ''));
   const [soundOn, setSoundOn] = useState(saved.soundOn !== false);
   const [hapticsOn, setHapticsOn] = useState(saved.hapticsOn !== false);
-  const [bestScore, setBestScore] = useState(saved.bestScore || 0);
-  const [streak, setStreak] = useState(saved.streak || 0);
-  const [dailyDone, setDailyDone] = useState(saved.dailyDone === todayKey());
-  const [screen, setScreen] = useState(playerName ? (restoredGame ? 'game' : 'home') : 'name');
-  const [game, setGame] = useState(restoredGame);
+  const [game, setGame] = useState(() => activeGame(progress));
+  const [screen, setScreen] = useState(playerName ? (activeGame(progress) ? 'game' : 'home') : 'name');
   const [modal, setModal] = useState(null);
   const [paused, setPaused] = useState(false);
-  const [leaderboardStatus, setLeaderboardStatus] = useState({ status: isLeaderboardConfigured ? 'idle' : 'offline', gameId: null });
+  const [showPractice, setShowPractice] = useState(false);
+
+  const [metricsAck, setMetricsAck] = useState(saved.metricsAck === true);
+  const [leaderboardStatus, setLeaderboardStatus] = useState({ status: isLeaderboardConfigured ? 'idle' : 'offline', gameId: game?.gameId || null });
   const leaderboardAttemptRef = useRef(null);
   const t = (key) => COPY[language][key] || COPY.en[key] || key;
+
+  const pinnedRule = classicOptions.ruleVersion;
+  const homeBest = progress.best[pinnedRule] || 0;
+  const dailyDone = progress.completedDates.includes(todayKey());
 
   useEffect(() => {
     saveSetting('language', language);
@@ -685,89 +672,191 @@ function App() {
   useEffect(() => saveSetting('playerName', playerName), [playerName]);
   useEffect(() => saveSetting('soundOn', soundOn), [soundOn]);
   useEffect(() => saveSetting('hapticsOn', hapticsOn), [hapticsOn]);
-  useEffect(() => saveSetting('bestScore', bestScore), [bestScore]);
-  useEffect(() => saveSetting('streak', streak), [streak]);
-  useEffect(() => saveSetting('dailyDone', dailyDone ? todayKey() : ''), [dailyDone]);
-  useEffect(() => {
-    if (game && screen === 'game') saveSetting('game', game);
-  }, [game, screen]);
 
-  const submitGameScore = async (finishedGame) => {
-    if (!isLeaderboardConfigured) {
-      setLeaderboardStatus({ status: 'offline', gameId: finishedGame.gameId });
-      return;
+  // Reset per-game ephemeral UI when the active game changes.
+  useEffect(() => { setShowPractice(false); }, [game?.gameId]);
+
+  // Deliver any queued official scores returned by the queue; clear the local
+  // retry flag so a finished game stops re-submitting once it lands.
+  const markDelivered = (gameIds) => {
+    if (!gameIds || !gameIds.length) return;
+    const savedProgress = loadProgress();
+    const official = savedProgress.slots.classic;
+    if (official && gameIds.includes(official.gameId) && !official.leaderboardSubmitted) {
+      setProgress(saveGame(savedProgress, { ...official, leaderboardSubmitted:true }, {activate:false}));
     }
+    setGame(current => current && gameIds.includes(current.gameId) ? { ...current, leaderboardSubmitted:true } : current);
+    setLeaderboardStatus(current => gameIds.includes(current.gameId) ? { ...current, status:'submitted' } : current);
+  };
+
+  // Flush telemetry + queued scores on load and whenever we come back online.
+  useEffect(() => {
+    trackEvent('visit', { experiment: classicOptions.experiment });
+    const active = activeGame(progress);
+    if (active && !active.over) trackEvent('resume', active);
+    flushEvents();
+    flushScores().then(markDelivered).catch(() => {});
+    const onOnline = () => { flushEvents(); flushScores().then(markDelivered).catch(() => {}); };
+    window.addEventListener('online', onOnline);
+    return () => window.removeEventListener('online', onOnline);
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Official classic submission: queue durably (survives a new game before
+  // reconnect), then flush. Idempotent per gameId at the queue and the table.
+  const submitClassic = async (finishedGame) => {
+    if (!isLeaderboardConfigured) { setLeaderboardStatus({ status: 'offline', gameId: finishedGame.gameId }); return; }
+    if (!(finishedGame.score > 0)) { setLeaderboardStatus({ status: 'idle', gameId: finishedGame.gameId }); return; }
     setLeaderboardStatus({ status: 'submitting', gameId: finishedGame.gameId });
+    queueScore({ playerName, score: finishedGame.score, gameId: finishedGame.gameId, ruleVersion: finishedGame.ruleVersion || 'v1' });
     try {
-      await submitLeaderboardScore({ playerName, score: finishedGame.score, gameId: finishedGame.gameId });
-      setLeaderboardStatus({ status: 'submitted', gameId: finishedGame.gameId });
-      setGame((current) => current?.gameId === finishedGame.gameId ? { ...current, leaderboardSubmitted: true } : current);
+      const delivered = await flushScores();
+      if (delivered.includes(finishedGame.gameId)) markDelivered([finishedGame.gameId]);
+      else setLeaderboardStatus({ status: 'error', gameId: finishedGame.gameId }); // stays queued for reconnect
     } catch {
       setLeaderboardStatus({ status: 'error', gameId: finishedGame.gameId });
     }
   };
 
   useEffect(() => {
-    if (!game || !game.over || game.mode !== 'classic' || game.score <= 0 || game.leaderboardSubmitted) return;
+    if (!game || !game.over || game.mode !== 'classic' || game.leaderboardSubmitted || !(game.score > 0)) return;
     if (leaderboardAttemptRef.current === game.gameId) return;
     leaderboardAttemptRef.current = game.gameId;
-    void submitGameScore(game);
-  }, [game, playerName]);
-
-  const startGame = (mode, restore = false) => {
-    if (!playerName) {
-      setScreen('name');
-      return;
-    }
-    const next = restore && game?.mode === mode ? game : createGame(mode);
-    setGame(next);
-    setScreen('game');
-    setPaused(false);
-    setLeaderboardStatus({ status: isLeaderboardConfigured ? 'idle' : 'offline', gameId: next.gameId });
-  };
-
-  const updateGame = (nextGame, keepSaved = false) => {
-    if (nextGame.gameId !== game?.gameId) {
-      leaderboardAttemptRef.current = null;
-      setLeaderboardStatus({ status: isLeaderboardConfigured ? 'idle' : 'offline', gameId: nextGame.gameId });
-    }
-    setGame(nextGame);
-    if (!keepSaved) setScreen('game');
-    if (nextGame.score > bestScore) setBestScore(nextGame.score);
-    if (nextGame.mode === 'daily' && nextGame.over && !dailyDone) {
-      setDailyDone(true);
-      setStreak((value) => value + 1);
-    }
-  };
-
-  const completeName = (nextName) => {
-    setPlayerName(nextName);
-    saveSetting('playerName', nextName);
-    setScreen('home');
-  };
-
-  const saveName = (nextName) => {
-    setPlayerName(nextName);
-    saveSetting('playerName', nextName);
-  };
+    void submitClassic(game);
+  }, [game]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const retryLeaderboard = () => {
     if (!game) return;
     leaderboardAttemptRef.current = null;
-    void submitGameScore(game);
+    void submitClassic(game);
   };
 
-  const home = () => { setScreen('home'); setPaused(false); setModal(null); };
+  // Award a daily date once, even on a terminal win; recordCredit is idempotent.
+  const awardDaily = (date, dailyGame) => {
+    if (!date) return;
+    const already = progress.completedDates.includes(date);
+    const next = recordCredit(progress, date);
+    setProgress(next);
+    if (!already && next.completedDates.includes(date)) trackEvent('daily_credit', dailyGame);
+  };
+
+  // Persist + advance a placement, firing lifecycle telemetry on transitions.
+  const updateGame = (nextGame) => {
+    const previous = game;
+    setGame(nextGame);
+    setProgress(saveGame(progress, nextGame, { activate: true }));
+    if (nextGame.moves === 1) trackEvent('first_move', nextGame);
+    trackEvent('active_day', nextGame);
+    if (previous?.dailyContinued) trackEvent('daily_continue', nextGame);
+    if (nextGame.mode === 'daily' && (nextGame.dailyGoal ? nextGame.goalReached && !previous?.goalReached : nextGame.over)) awardDaily(nextGame.challengeDate, nextGame);
+    if (nextGame.over && !previous?.over) {
+      const success = nextGame.mode === 'daily' ? Boolean(nextGame.goalReached) : undefined;
+      trackEvent('end', nextGame, success === undefined ? {} : { success });
+      if (nextGame.mode === 'classic' && solveRack(nextGame.lastRack)) trackEvent('eligible', nextGame);
+    }
+  };
+
+  // Start/resume an official game: persist to its slot, activate, emit start/resume.
+  const playGame = (nextGame, { resumed = false } = {}) => {
+    setProgress(saveGame(progress, nextGame, { activate: true }));
+    setGame(nextGame);
+    setScreen('game');
+    setPaused(false);
+    setModal(null);
+    setShowPractice(false);
+    leaderboardAttemptRef.current = null;
+    setLeaderboardStatus({ status: isLeaderboardConfigured ? 'idle' : 'offline', gameId: nextGame.gameId });
+    trackEvent(resumed ? 'resume' : 'start', nextGame);
+  };
+
+  const newClassic = () => { if (!playerName) { setScreen('name'); return; } playGame(buildGame('classic', null)); };
+  const newDaily = (date) => {
+    if (!playerName) { setScreen('name'); return; }
+    const previous = progress.slots.daily[date];
+    playGame(previous ? createGame('daily', previous) : buildGame('daily', date));
+  };
+  const resumeGame = (slotGame) => { if (!slotGame) return; playGame(slotGame, { resumed: true }); };
+  const restartGame = () => { if (game?.mode === 'daily') newDaily(game.challengeDate || todayKey()); else newClassic(); };
+
+  // Practice: persist practiceUsed once (durable, one per game) before opening.
+  const openPractice = () => {
+    if (!game) return;
+    const next = { ...game, practiceUsed: true };
+    setProgress(saveGame(progress, next, { activate: true }));
+    setGame(next);
+    setShowPractice(true);
+  };
+
+  const completeName = (nextName) => { setPlayerName(nextName); saveSetting('playerName', nextName); setScreen('home'); };
+  const saveName = (nextName) => { setPlayerName(nextName); saveSetting('playerName', nextName); };
+  const dismissMetrics = () => { setMetricsAck(true); saveSetting('metricsAck', true); };
+  const continueDaily = () => {
+    const next = {...game, dailyContinued:true};
+    setGame(next);
+    setProgress(saveGame(progress, next));
+  };
+  const finishDaily = () => {
+    const next = {...game, over:true};
+    setGame(next);
+    setProgress(saveGame(progress,next));
+    trackEvent('end',next,{success:true});
+    home();
+  };
+  const home = () => { setProgress(setActive(progress, null)); setScreen('home'); setPaused(false); setModal(null); setShowPractice(false); };
 
   return (
     <div className="app-shell">
       {screen === 'name' && <NameGate t={t} initialName={playerName} onSubmit={completeName} />}
-      {screen === 'home' && <HomeScreen t={t} bestScore={bestScore} streak={streak} hasSavedGame={Boolean(game && !game.over)} dailyDone={dailyDone} onStart={(restore) => startGame('classic', restore)} onDaily={() => startGame('daily')} onHowTo={() => setModal('how')} onSettings={() => setModal('settings')} onLeaderboard={() => setModal('leaderboard')} />}
-      {screen === 'game' && game && <GameScreen t={t} game={game} playerName={playerName} bestScore={bestScore} onHome={home} onRestart={updateGame} onPause={() => setPaused(true)} onHowTo={() => setModal('how')} onSettings={() => setModal('settings')} onOpenLeaderboard={() => setModal('leaderboard')} soundOn={soundOn} onToggleSound={() => setSoundOn((value) => !value)} leaderboardStatus={leaderboardStatus} onRetryLeaderboard={retryLeaderboard} />}
-      {paused && game && <Modal title={t('pause')} onClose={() => setPaused(false)}><div className="modal-buttons"><button className="primary-action" onClick={() => setPaused(false)}><Icon name="play" />{t('resume')}</button><button className="secondary-action" onClick={() => { if (window.confirm(t('confirmRestart'))) { startGame(game.mode); } }}><Icon name="refresh" />{t('restart')}</button><button className="ghost-action" onClick={home}><Icon name="home" />{t('home')}</button></div></Modal>}
+      {screen === 'home' && (
+        <HomeScreen
+          t={t}
+          bestScore={homeBest}
+          streak={progress.streak}
+          progress={progress}
+          dailyDone={dailyDone}
+          onContinue={resumeGame}
+          onNewClassic={newClassic}
+          onDaily={() => setModal('daily')}
+          onHowTo={() => setModal('how')}
+          onSettings={() => setModal('settings')}
+          onLeaderboard={() => setModal('leaderboard')}
+        />
+      )}
+      {screen === 'game' && game && (
+        <GameScreen
+          t={t}
+          language={language}
+          game={game}
+          playerName={playerName}
+          bestScore={progress.best[bucketOf(game)] || 0}
+          onHome={home}
+          onUpdate={updateGame}
+          onRestartGame={restartGame}
+          onPause={() => setPaused(true)}
+          onHowTo={() => setModal('how')}
+          onSettings={() => setModal('settings')}
+          onOpenLeaderboard={() => setModal('leaderboard')}
+          soundOn={soundOn}
+          onToggleSound={() => setSoundOn((value) => !value)}
+          leaderboardStatus={leaderboardStatus}
+          onRetryLeaderboard={retryLeaderboard}
+          onPractice={openPractice}
+          onContinueDaily={continueDaily}
+          onFinishDaily={finishDaily}
+          dailyContinued={game.dailyContinued}
+        />
+      )}
+      {showPractice && game && <ReplayPractice t={t} language={language} parent={game} onClose={() => setShowPractice(false)} />}
+      {paused && game && <Modal title={t('pause')} onClose={() => setPaused(false)}><div className="modal-buttons"><button className="primary-action" onClick={() => setPaused(false)}><Icon name="play" />{t('resume')}</button><button className="secondary-action" onClick={() => { if (window.confirm(t('confirmRestart'))) restartGame(); }}><Icon name="refresh" />{t('restart')}</button><button className="ghost-action" onClick={home}><Icon name="home" />{t('home')}</button></div></Modal>}
       {modal === 'how' && <Modal title={t('howTitle')} onClose={() => setModal(null)} wide><ol className="how-list">{[t('how1'), t('how2'), t('how3'), t('how4'), t('how5')].map((item, index) => <li key={item}><span>{index + 1}</span><p>{item}</p></li>)}</ol><button className="primary-action modal-close" onClick={() => setModal(null)}>{t('done')}</button></Modal>}
-      {modal === 'leaderboard' && <LeaderboardModal t={t} language={language} onClose={() => setModal(null)} />}
+      {modal === 'daily' && <DailyModal t={t} language={language} progress={progress} onPlay={newDaily} onResume={resumeGame} onRetry={newDaily} onClose={() => setModal(null)} />}
+      {modal === 'leaderboard' && <LeaderboardModal t={t} language={language} ruleVersion={screen === 'game' && game?.mode === 'classic' ? game.ruleVersion : classicOptions.ruleVersion} onClose={() => setModal(null)} />}
       {modal === 'settings' && <SettingsModal t={t} language={language} playerName={playerName} soundOn={soundOn} hapticsOn={hapticsOn} onToggleSound={() => setSoundOn((value) => !value)} onToggleHaptics={() => setHapticsOn((value) => !value)} onToggleLanguage={() => setLanguage((value) => value === 'zh-Hant' ? 'en' : 'zh-Hant')} onSaveName={saveName} onClose={() => setModal(null)} />}
+      {!metricsAck && screen !== 'game' && (
+        <div className="metrics-notice" role="note">
+          <span>{t('metricsNotice')}</span>
+          <button className="ghost-action" onClick={dismissMetrics}>{t('gotIt')}</button>
+        </div>
+      )}
     </div>
   );
 }

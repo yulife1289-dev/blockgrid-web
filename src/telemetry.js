@@ -1,0 +1,218 @@
+import { client } from './supabase.js';
+
+// Anonymous, insert-only retention telemetry. No player names, no board state —
+// only the fields below ever leave the browser.
+export const ALLOWED_EVENTS = new Set([
+  'visit', 'start', 'first_move', 'resume', 'eligible', 'end',
+  'practice_start', 'practice_end', 'daily_credit', 'daily_continue', 'active_day',
+]);
+
+// At most once per game — a page refresh must not double-count official starts/ends.
+const SINGLETON_PER_GAME = new Set([
+  'start', 'end', 'first_move', 'eligible', 'practice_start', 'practice_end', 'daily_continue',
+]);
+// At most once per UTC day per mode — retention credit (daily vs classic kept apart).
+const DAILY_PER_MODE = new Set(['active_day', 'daily_credit']);
+// Practice is never official: these are blocked for practice games.
+const NON_PRACTICE_ONLY = new Set(['active_day', 'daily_credit']);
+
+const QUEUE_KEY = 'blockgrid-telemetry-queue';
+const SEEN_KEY = 'blockgrid-telemetry-seen';
+const BROWSER_KEY = 'blockgrid-bid';
+const OPTIN_KEY = 'blockgrid-telemetry-optin';
+const OPTOUT_KEY = 'blockgrid-telemetry-optout'; // explicit QA opt-out, honored on any host
+const QUEUE_LIMIT = 200; // bounded offline queue; drops oldest past 200
+const SEEN_LIMIT = 1000; // bound the dedupe set too
+
+export function isAllowedEventType(type) {
+  return ALLOWED_EVENTS.has(type);
+}
+
+// Events whose event_id is stable (deduped) rather than per-occurrence.
+function isDeduped(type) {
+  return SINGLETON_PER_GAME.has(type) || DAILY_PER_MODE.has(type) || type === 'resume';
+}
+
+function utcDay(iso) {
+  return String(iso).slice(0, 10); // ISO strings are UTC → YYYY-MM-DD
+}
+
+function isDay(v) {
+  return typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v);
+}
+
+// Daily credit/active-day belong to the challenge being played, not the wall clock —
+// a finish just past midnight UTC must still count for that challenge's date.
+function creditDay(game, occurredAt) {
+  return game?.mode === 'daily' && isDay(game?.challengeDate) ? game.challengeDate : utcDay(occurredAt);
+}
+
+export function eventIdFor(type, game, browserId, occurredAt) {
+  const gameId = game?.gameId || 'none';
+  if (SINGLETON_PER_GAME.has(type)) return `${gameId}:${type}`;
+  if (DAILY_PER_MODE.has(type)) return `${browserId}:${type}:${type === 'daily_credit' ? creditDay(game, occurredAt) : utcDay(occurredAt)}:${game?.mode || 'none'}`;
+  // resume: once per game per UTC day — a page refresh must not count a fresh resume.
+  if (type === 'resume') return `${gameId}:resume:${utcDay(occurredAt)}`;
+  // truly repeatable (visit): unique per occurrence
+  return `${browserId}:${type}:${occurredAt}:${Math.random().toString(36).slice(2, 8)}`;
+}
+
+export function buildEvent(type, game = {}, extra = {}, browserId, occurredAt) {
+  const exp = game.experiment || {};
+  return {
+    event_id: eventIdFor(type, game, browserId, occurredAt),
+    browser_id: browserId,
+    event_type: type,
+    game_id: game.gameId ?? null,
+    mode: game.mode ?? null,
+    rule_version: game.ruleVersion ?? null,
+    moves: Number.isInteger(game.moves) ? game.moves : null,
+    lines: Number.isInteger(game.lines) ? game.lines : null,
+    stage: exp.stage ?? null,
+    arm: exp.arm ?? null,
+    success: typeof extra.success === 'boolean' ? extra.success : null,
+    challenge_date: game.mode === 'daily' && isDay(game.challengeDate) ? game.challengeDate : null,
+    occurred_at: occurredAt,
+  };
+}
+
+function memoryStorage() {
+  const map = new Map();
+  return {
+    getItem: (k) => (map.has(k) ? map.get(k) : null),
+    setItem: (k, v) => { map.set(k, String(v)); },
+  };
+}
+
+function safeStorage() {
+  try {
+    const probe = '__bg_t__';
+    globalThis.localStorage.setItem(probe, '1');
+    globalThis.localStorage.removeItem(probe);
+    return globalThis.localStorage;
+  } catch {
+    return memoryStorage(); // storage blocked/absent → in-memory, stable for the session
+  }
+}
+
+export function createTelemetry({
+  storage = safeStorage(),
+  sender,
+  now = () => new Date().toISOString(),
+  isQA,
+  autoFlush = true,
+} = {}) {
+  const readJson = (key, fallback) => {
+    try {
+      const raw = storage.getItem(key);
+      return raw ? JSON.parse(raw) : fallback;
+    } catch {
+      return fallback;
+    }
+  };
+  const writeJson = (key, value) => {
+    try { storage.setItem(key, JSON.stringify(value)); } catch { /* ignore */ }
+  };
+
+  function browserId() {
+    let id = storage.getItem(BROWSER_KEY);
+    if (!id) {
+      id = globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+      try { storage.setItem(BROWSER_KEY, id); } catch { /* ignore */ }
+    }
+    return id;
+  }
+
+  function qaExcluded() {
+    if (storage.getItem(OPTOUT_KEY) === '1') return true; // explicit opt-out wins everywhere
+    if (typeof isQA === 'function') return isQA();
+    const host = globalThis.location?.hostname ?? '';
+    const local = host === 'localhost' || host === '127.0.0.1' || host === '';
+    const optIn = storage.getItem(OPTIN_KEY) === '1';
+    return local && !optIn; // QA (localhost) opted out by default
+  }
+
+  function enqueue(event) {
+    const seen = new Set(readJson(SEEN_KEY, []));
+    if (seen.has(event.event_id)) return false; // deduped event already emitted — idempotent
+    const queue = readJson(QUEUE_KEY, []);
+    if (queue.some((e) => e.event_id === event.event_id)) return false; // already queued
+
+    queue.push(event);
+    while (queue.length > QUEUE_LIMIT) queue.shift();
+    writeJson(QUEUE_KEY, queue);
+
+    if (isDeduped(event.event_type)) {
+      seen.add(event.event_id);
+      writeJson(SEEN_KEY, [...seen].slice(-SEEN_LIMIT));
+    }
+    return true;
+  }
+
+  async function flushEvents() {
+    if (!sender) return;
+    if (globalThis.navigator && globalThis.navigator.onLine === false) return; // offline → retain
+    const batch = readJson(QUEUE_KEY, []);
+    if (batch.length === 0) return;
+    let acked;
+    try {
+      acked = await sender(batch);
+    } catch {
+      return; // keep whole batch for retry; occurred_at already captured so retries stay accurate
+    }
+    // Re-read before writing: events may have been enqueued during the await (same tab)
+    // or by another tab. Remove only the ids the sender acknowledged — never clobber.
+    const ackedSet = new Set(acked ?? batch.map((e) => e.event_id));
+    const current = readJson(QUEUE_KEY, []);
+    writeJson(QUEUE_KEY, current.filter((e) => !ackedSet.has(e.event_id)));
+  }
+
+  function trackEvent(type, game = {}, extra = {}) {
+    if (!isAllowedEventType(type)) return false;
+    if (NON_PRACTICE_ONLY.has(type) && game.mode === 'practice') return false;
+    if (qaExcluded()) return false;
+
+    const event = buildEvent(type, game, extra, browserId(), now());
+    const added = enqueue(event);
+    if (added && autoFlush) flushEvents();
+    return added;
+  }
+
+  return {
+    trackEvent,
+    flushEvents,
+    browserId,
+    _queue: () => readJson(QUEUE_KEY, []), // test seam
+  };
+}
+
+// Insert-only sender. No .select() ⇒ return=minimal ⇒ no SELECT privilege needed
+// (clients have INSERT only). .upsert(onConflict) would require SELECT on the conflict
+// columns even for DO NOTHING, which we don't grant. Insert one row at a time and treat
+// a unique_violation (23505) as success — it means the event_id is already stored.
+// Returns the acknowledged event_ids so the queue drops only what truly landed.
+export function insertSender(client) {
+  return async (events) => {
+    const acked = [];
+    for (const event of events) {
+      const { error } = await client.from('telemetry_events').insert(event);
+      if (!error || error.code === '23505') acked.push(event.event_id);
+      else break; // hard failure (e.g. network) — stop, keep the rest queued for retry
+    }
+    return acked;
+  };
+}
+
+const defaultSender = client ? insertSender(client) : null;
+
+const instance = createTelemetry({ sender: defaultSender });
+
+export function trackEvent(type, game, extra) {
+  return instance.trackEvent(type, game, extra);
+}
+export function flushEvents() {
+  return instance.flushEvents();
+}
+export function browserId() {
+  return instance.browserId();
+}

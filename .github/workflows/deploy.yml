@@ -4,6 +4,8 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+  schedule:
+    - cron: '18 2 * * 1'
 
 permissions:
   contents: read
@@ -16,6 +18,7 @@ concurrency:
 
 jobs:
   build:
+    if: github.event_name != 'schedule' || vars.VITE_EXPERIMENT_STAGE == 'daily' || vars.VITE_DAILY_WINNER == 'on'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -29,9 +32,19 @@ jobs:
         run: npm ci
       - name: Test
         run: npm test
+      - name: Verify database migration and report
+        run: scripts/test-db.sh
+      - name: Install test browser
+        run: npx playwright install --with-deps chromium
+      - name: Mobile and desktop regression
+        run: npm run test:e2e
       - name: Build
         run: npm run build
         env:
+          VITE_EXPERIMENT_STAGE: ${{ vars.VITE_EXPERIMENT_STAGE }}
+          VITE_REPLAY_WINNER: ${{ vars.VITE_REPLAY_WINNER }}
+          VITE_POOL_WINNER: ${{ vars.VITE_POOL_WINNER }}
+          VITE_DAILY_WINNER: ${{ vars.VITE_DAILY_WINNER }}
           VITE_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}
           VITE_SUPABASE_ANON_KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY }}
       - name: Upload Pages artifact

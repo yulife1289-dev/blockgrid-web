@@ -17,6 +17,25 @@ export const SHAPES = [
   { id: 'S', offsets: [[1, 0], [1, 1], [0, 1], [0, 2]] },
 ];
 
+// v2 (classic only) adds the two short verticals + a horizontal 2, so lengths 2
+// and 3 each become a direction group rather than a single horizontal id.
+const SHAPES_V2_EXTRA = [
+  { id: 'line2', offsets: [[0, 0], [0, 1]] },
+  { id: 'vertical2', offsets: [[0, 0], [1, 0]] },
+  { id: 'vertical3', offsets: [[0, 0], [1, 0], [2, 0]] },
+];
+
+// Direction groups: one selection weight per group, then equal among directions.
+const V2_GROUPS = { len2: ['line2', 'vertical2'], len3: ['line3', 'vertical3'] };
+
+const SHAPES_V2 = [...SHAPES, ...SHAPES_V2_EXTRA];
+
+export function shapesForRule(ruleVersion = 'v1') {
+  return ruleVersion === 'v2' ? SHAPES_V2 : SHAPES;
+}
+
+const DAILY_GOAL_MOVE_LIMIT = 20;
+
 export const todayKey = () => new Date().toISOString().slice(0, 10);
 
 function makeRng(seed) {
@@ -117,28 +136,88 @@ function makeTray(random, board = makeBoard()) {
   return tray;
 }
 
-export function createGame(mode = 'classic') {
-  const random = makeRng(mode === 'daily' ? dateSeed() : Math.floor(Math.random() * 0xffffffff));
+const shapeById = (id, shapes = SHAPES_V2) => shapes.find((shape) => shape.id === id);
+const copyPiece = (piece) => ({ ...piece });
+
+// v2 deal: 3 distinct selection entries (each group counts once, every other id
+// once), preferring entries that have a legal placement. A chosen group picks
+// equally among its legal directions, falling back to all directions.
+function makeTrayV2(random, board = makeBoard()) {
+  const grouped = new Set([...V2_GROUPS.len2, ...V2_GROUPS.len3]);
+  const entries = [
+    { type: 'group', key: 'len2' },
+    { type: 'group', key: 'len3' },
+    ...SHAPES_V2.filter((shape) => !grouped.has(shape.id)).map((shape) => ({ type: 'single', id: shape.id })),
+  ];
+  const directions = (entry) => (entry.type === 'single' ? [entry.id] : V2_GROUPS[entry.key]);
+  const isLegalEntry = (entry) => directions(entry).some((id) => canPlaceAnywhere(board, { shape: shapeById(id) }));
+  const tray = [];
+  let remaining = entries;
+  for (let index = 0; index < 3; index += 1) {
+    const legal = remaining.filter(isLegalEntry);
+    const pool = legal.length ? legal : remaining;
+    const entry = pool[Math.floor(random() * pool.length)];
+    remaining = remaining.filter((candidate) => candidate !== entry);
+    const dirShapes = directions(entry).map((id) => shapeById(id));
+    const legalDirs = dirShapes.filter((shape) => canPlaceAnywhere(board, { shape }));
+    const dirPool = legalDirs.length ? legalDirs : dirShapes;
+    const shape = dirPool[Math.floor(random() * dirPool.length)];
+    tray.push({
+      id: `${shape.id}-${index}-${Math.floor(random() * 100000)}`,
+      shape,
+      color: COLORS[Math.floor(random() * COLORS.length)],
+    });
+  }
+  return tray;
+}
+
+function initialSeed(mode, { seedKey, challengeDate }) {
+  if (seedKey != null) return dateSeed(String(seedKey));
+  if (mode === 'daily') return dateSeed(challengeDate ?? todayKey());
+  return Math.floor(Math.random() * 0xffffffff);
+}
+
+function snapshotRack(board, tray, score, combo) {
+  return { board: [...board], tray: tray.map(copyPiece), score, combo };
+}
+
+export function createGame(mode = 'classic', options = {}) {
+  const { ruleVersion = 'v1', challengeDate = null, dailyGoal = false, seedKey = null } = options;
+  const random = makeRng(initialSeed(mode, { seedKey, challengeDate }));
   const board = makeBoard();
-  return {
+  const useV2 = ruleVersion === 'v2' && mode === 'classic';
+  const tray = useV2 ? makeTrayV2(random, board) : makeTray(random, board);
+  const game = {
     mode,
     gameId: makeGameId(),
+    ruleVersion,
+    challengeDate,
+    seedKey,
+    experiment: options.experiment,
+    replayEnabled: Boolean(options.replayEnabled),
+    dailyGoal,
     board,
-    tray: makeTray(random, board),
+    tray,
     score: 0,
     combo: 0,
+    moves: 0,
+    lines: 0,
+    goalReached: false,
     over: false,
     leaderboardSubmitted: false,
   };
+  // Snapshot the rack at its start so practice/solve can replay it later.
+  if (mode === 'classic') game.lastRack = snapshotRack(board, tray, 0, 0);
+  return game;
 }
 
 export function scoreTurn(placedCells, linesCleared, combo) {
   return placedCells * 10 + linesCleared * 100 + Math.max(0, linesCleared - 1) * 50 + Math.max(0, combo - 1) * 25;
 }
 
-export function placeTurn(game, piece, row, col) {
-  if (!canPlace(game.board, piece, row, col)) return null;
-  const board = [...game.board];
+// Apply one placement and clear completed rows/columns simultaneously. Pure.
+function resolveBoard(prevBoard, piece, row, col) {
+  const board = [...prevBoard];
   cellsFor(piece, row, col).forEach(([cellRow, cellCol]) => {
     board[boardIndex(cellRow, cellCol)] = COLORS.indexOf(piece.color);
   });
@@ -153,16 +232,92 @@ export function placeTurn(game, piece, row, col) {
     const [clearRow, clearCol] = key.split('-').map(Number);
     board[boardIndex(clearRow, clearCol)] = EMPTY;
   });
-  const linesCleared = rows.length + columns.length;
-  const combo = linesCleared ? game.combo + 1 : 0;
-  const score = game.score + scoreTurn(piece.shape.offsets.length, linesCleared, combo);
+  return { board, cleared, linesCleared: rows.length + columns.length };
+}
+
+export function placeTurn(game, piece, row, col) {
+  if (game.over || !Number.isInteger(row) || !Number.isInteger(col)) return null;
+  const offered = game.tray.find(candidate => candidate.id === piece?.id);
+  if (!offered || !canPlace(game.board, offered, row, col)) return null;
+  piece = offered;
+  const { board, cleared, linesCleared } = resolveBoard(game.board, piece, row, col);
+  const combo = linesCleared ? (game.combo ?? 0) + 1 : 0;
+  const score = (game.score ?? 0) + scoreTurn(piece.shape.offsets.length, linesCleared, combo);
+  const moves = (game.moves ?? 0) + 1;
+  const lines = (game.lines ?? 0) + linesCleared;
+  const goalReached = Boolean(game.goalReached || (game.mode === 'daily' && game.dailyGoal
+    && moves <= DAILY_GOAL_MOVE_LIMIT && lines >= 5));
+
   const tray = game.tray.filter((trayPiece) => trayPiece.id !== piece.id);
-  const random = makeRng((game.score + score + board.reduce((total, value) => total + value + 1, 0) * 997) >>> 0);
-  const nextTray = tray.length === 0 ? makeTray(random, board) : tray;
-  const over = nextTray.length > 0 && nextTray.every((nextPiece) => !canPlaceAnywhere(board, nextPiece));
+  const isPractice = game.mode === 'practice';
+  let nextTray = tray;
+  let lastRack = game.lastRack;
+  if (!isPractice && tray.length === 0) {
+    const random = makeRng((game.score + score + board.reduce((total, value) => total + value + 1, 0) * 997) >>> 0);
+    const useV2 = game.ruleVersion === 'v2' && game.mode === 'classic';
+    nextTray = useV2 ? makeTrayV2(random, board) : makeTray(random, board);
+    if (game.mode === 'classic') lastRack = snapshotRack(board, nextTray, score, combo);
+  }
+
+  const naturalOver = (nextTray.length > 0 && nextTray.every((nextPiece) => !canPlaceAnywhere(board, nextPiece)))
+    || (isPractice && nextTray.length === 0);
+  // dailyGoal: clear five lines by move 20 (inclusive) or the run ends. Once reached,
+  // play continues normally until the board itself blocks out.
+  const missed = game.dailyGoal && !goalReached && moves >= DAILY_GOAL_MOVE_LIMIT;
+  const over = naturalOver || missed;
+
   return {
-    game: { ...game, board, tray: nextTray, score, combo, over },
+    game: { ...game, board, tray: nextTray, score, combo, moves, lines, goalReached, over, lastRack },
     cleared,
     linesCleared,
+  };
+}
+
+// Find positions that place every piece in the rack snapshot (real clears
+// between placements). Returns the placement list or null if unsolvable.
+export function solveRack(snapshot) {
+  if (!Array.isArray(snapshot?.board) || snapshot.board.length !== BOARD_SIZE ** 2
+    || !Array.isArray(snapshot.tray) || snapshot.tray.length > 3
+    || snapshot.tray.some(p => !Array.isArray(p?.shape?.offsets) || !p.shape.offsets.length)) return null;
+  const search = (board, remaining, placements) => {
+    if (remaining.length === 0) return placements;
+    for (let i = 0; i < remaining.length; i += 1) {
+      const piece = remaining[i];
+      const rest = remaining.filter((_, index) => index !== i);
+      for (let row = 0; row < BOARD_SIZE; row += 1) {
+        for (let col = 0; col < BOARD_SIZE; col += 1) {
+          if (!canPlace(board, piece, row, col)) continue;
+          const { board: nextBoard } = resolveBoard(board, piece, row, col);
+          const solved = search(nextBoard, rest, [...placements, { pieceId: piece.id, row, col }]);
+          if (solved) return solved;
+        }
+      }
+    }
+    return null;
+  };
+  return search([...snapshot.board], snapshot.tray, []);
+}
+
+// Replay just the parent's last rack: same board/pieces, no refill, ends when
+// all three are placed or none fit. Deep-copied so the parent is untouched.
+export function createPracticeGame(parent) {
+  const rack = parent?.lastRack;
+  if (!rack || !Array.isArray(rack.tray)) return null;
+  const board = [...rack.board];
+  const tray = rack.tray.map(copyPiece);
+  return {
+    mode: 'practice',
+    experiment: parent.experiment,
+    gameId: 'practice-' + parent.gameId,
+    ruleVersion: parent.ruleVersion,
+    board,
+    tray,
+    score: rack.score ?? 0,
+    combo: rack.combo ?? 0,
+    moves: 0,
+    lines: 0,
+    goalReached: false,
+    over: tray.length === 0 || tray.every((piece) => !canPlaceAnywhere(board, piece)),
+    leaderboardSubmitted: false,
   };
 }

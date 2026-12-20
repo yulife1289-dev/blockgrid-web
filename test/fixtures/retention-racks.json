@@ -1,0 +1,102 @@
+[
+  {
+    "game": 1,
+    "occupied": "0xc7f573677cb77313",
+    "shapes": [
+      "L",
+      "S",
+      "corner-down"
+    ],
+    "solvable": true
+  },
+  {
+    "game": 2,
+    "occupied": "0x1820044878083c74",
+    "shapes": [
+      "T",
+      "line5",
+      "corner-right"
+    ],
+    "solvable": true
+  },
+  {
+    "game": 3,
+    "occupied": "0x1d580d077d767f4f",
+    "shapes": [
+      "S",
+      "square2",
+      "line3"
+    ],
+    "solvable": true
+  },
+  {
+    "game": 4,
+    "occupied": "0xf7f6fec0e18d6f7f",
+    "shapes": [
+      "L",
+      "line5",
+      "corner"
+    ],
+    "solvable": true
+  },
+  {
+    "game": 5,
+    "occupied": "0x1f4f5ddd5f4a8600",
+    "shapes": [
+      "dot",
+      "S",
+      "T"
+    ],
+    "solvable": true
+  },
+  {
+    "game": 6,
+    "occupied": "0x6328c9d9f8fd7b37",
+    "shapes": [
+      "square2",
+      "T",
+      "L"
+    ],
+    "solvable": true
+  },
+  {
+    "game": 7,
+    "occupied": "0x9202fed7d187fee",
+    "shapes": [
+      "L",
+      "corner-down",
+      "line5"
+    ],
+    "solvable": true
+  },
+  {
+    "game": 8,
+    "occupied": "0x39390090a9899d9d",
+    "shapes": [
+      "square2",
+      "S",
+      "line4"
+    ],
+    "solvable": true
+  },
+  {
+    "game": 9,
+    "occupied": "0x76c3f5df772f7a",
+    "shapes": [
+      "line3",
+      "L",
+      "dot"
+    ],
+    "solvable": true
+  },
+  {
+    "game": 10,
+    "occupied": "0x7075110c7d6f6f1d",
+    "shapes": [
+      "T",
+      "L",
+      "square2"
+    ],
+    "solvable": false
+  }
+]
