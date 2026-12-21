@@ -52,7 +52,10 @@ test('v2 classic deal is reproducible from the same seedKey', () => {
 });
 
 test('v2 deal yields 3 distinct pieces and never two directions of one group', () => {
-  const groups = [['line2', 'vertical2'], ['line3', 'vertical3']];
+  const groups = [
+    ['line2', 'vertical2'], ['line3', 'vertical3'],
+    ['line4', 'vertical4'], ['line5', 'vertical5'],
+  ];
   for (let n = 0; n < 60; n += 1) {
     const { tray } = createGame('classic', { ruleVersion: 'v2', seedKey: `g-${n}` });
     assert.equal(tray.length, 3);
@@ -157,6 +160,47 @@ test('createPracticeGame replays the rack without refill and leaves parent intac
   // Parent untouched.
   assert.equal(parent.tray.length, 3);
   assert.equal(parent.board.every((cell) => cell === EMPTY), true);
+});
+
+test('v2 pool exposes all 8 bar geometries (17 shapes) and deals each of them', () => {
+  const shapes = shapesForRule('v2');
+  const byId = new Map(shapes.map(shape => [shape.id, shape.offsets]));
+  assert.equal(shapes.length, 17);
+  assert.equal(byId.size, shapes.length);
+  const dealt = new Set();
+  for (let n = 0; n < 200; n += 1) {
+    createGame('classic', { ruleVersion: 'v2', seedKey: `bar-${n}` }).tray.forEach((p) => dealt.add(p.shape.id));
+  }
+  for (const length of [2, 3, 4, 5]) {
+    const steps = Array.from({ length }, (_, index) => index);
+    assert.deepEqual(byId.get(`line${length}`), steps.map(index => [0, index]));
+    assert.deepEqual(byId.get(`vertical${length}`), steps.map(index => [index, 0]));
+    assert.ok(dealt.has(`line${length}`) && dealt.has(`vertical${length}`));
+  }
+});
+
+test('v2 rack refill deals long bars in the only direction that fits', () => {
+  for (const vertical of [false, true]) {
+    // Diagonal gaps prevent completed lines. A single empty edge fits long bars.
+    const board = emptyBoard().map((_, index) => {
+      const row = Math.floor(index / BOARD_SIZE), col = index % BOARD_SIZE;
+      return (row === col || (vertical ? col === 0 : row === 0)) ? EMPTY : 0;
+    });
+    const [row, col] = vertical ? [1, 5] : [5, 1];
+    board[row * BOARD_SIZE + col] = EMPTY;
+    const lastPiece = dot();
+    const game = { ...createGame('classic', { ruleVersion: 'v2' }), board, tray: [lastPiece] };
+    const seen = new Set();
+    for (let score = 0; score < 800; score += 10) {
+      const next = placeTurn({ ...game, score }, lastPiece, row, col);
+      assert.equal(next.linesCleared, 0);
+      for (const piece of next.game.tray) seen.add(piece.shape.id);
+    }
+    for (const length of [3, 4, 5]) {
+      assert.equal(seen.has(`line${length}`), !vertical);
+      assert.equal(seen.has(`vertical${length}`), vertical);
+    }
+  }
 });
 
 test('one line never completes the five-line goal and a foreign or terminal move is rejected', () => {

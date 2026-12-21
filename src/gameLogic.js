@@ -17,16 +17,25 @@ export const SHAPES = [
   { id: 'S', offsets: [[1, 0], [1, 1], [0, 1], [0, 2]] },
 ];
 
-// v2 (classic only) adds the two short verticals + a horizontal 2, so lengths 2
-// and 3 each become a direction group rather than a single horizontal id.
+// v2 (classic only) adds a horizontal 2 plus the vertical transposes of every
+// bar, so each length 2..5 is a direction group rather than a single horizontal
+// id. line3/4/5 already live in SHAPES; only the missing pieces are added here.
 const SHAPES_V2_EXTRA = [
   { id: 'line2', offsets: [[0, 0], [0, 1]] },
   { id: 'vertical2', offsets: [[0, 0], [1, 0]] },
   { id: 'vertical3', offsets: [[0, 0], [1, 0], [2, 0]] },
+  { id: 'vertical4', offsets: [[0, 0], [1, 0], [2, 0], [3, 0]] },
+  { id: 'vertical5', offsets: [[0, 0], [1, 0], [2, 0], [3, 0], [4, 0]] },
 ];
 
-// Direction groups: one selection weight per group, then equal among directions.
-const V2_GROUPS = { len2: ['line2', 'vertical2'], len3: ['line3', 'vertical3'] };
+// Direction groups: one selection weight per length, then equal among the legal
+// directions. One entry per length keeps the per-length weight unchanged.
+const V2_GROUPS = {
+  len2: ['line2', 'vertical2'],
+  len3: ['line3', 'vertical3'],
+  len4: ['line4', 'vertical4'],
+  len5: ['line5', 'vertical5'],
+};
 
 const SHAPES_V2 = [...SHAPES, ...SHAPES_V2_EXTRA];
 
@@ -143,10 +152,9 @@ const copyPiece = (piece) => ({ ...piece });
 // once), preferring entries that have a legal placement. A chosen group picks
 // equally among its legal directions, falling back to all directions.
 function makeTrayV2(random, board = makeBoard()) {
-  const grouped = new Set([...V2_GROUPS.len2, ...V2_GROUPS.len3]);
+  const grouped = new Set(Object.values(V2_GROUPS).flat());
   const entries = [
-    { type: 'group', key: 'len2' },
-    { type: 'group', key: 'len3' },
+    ...Object.keys(V2_GROUPS).map((key) => ({ type: 'group', key })),
     ...SHAPES_V2.filter((shape) => !grouped.has(shape.id)).map((shape) => ({ type: 'single', id: shape.id })),
   ];
   const directions = (entry) => (entry.type === 'single' ? [entry.id] : V2_GROUPS[entry.key]);

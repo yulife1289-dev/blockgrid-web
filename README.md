@@ -66,4 +66,4 @@ GitHub repository variables 於建置時生效。修改後重新執行 Deploy Bl
 
 ### 驗收
 
-`npm test` 包含十個真實終盤的九個可解案例與一個無解案例，以及每日解題路徑回放。以 `npx playwright install chromium` 安裝測試瀏覽器後執行 `npm run test:e2e`，在桌面鍵盤及行動觸控模式驗收正式建置。有 Docker 的環境可執行 `scripts/test-db.sh`，在獨立 PostgreSQL 16 實例驗證遷移、權限、排行榜分流與報表。經典進階方向與 3×3 留待獨立實驗，本次以三種短條驗證牌池改動。
+`npm test` 包含十個真實終盤的九個可解案例與一個無解案例，以及每日解題路徑回放。以 `npx playwright install chromium` 安裝測試瀏覽器後執行 `npm run test:e2e`，在桌面鍵盤及行動觸控模式驗收正式建置。有 Docker 的環境可執行 `scripts/test-db.sh`，在獨立 PostgreSQL 16 實例驗證遷移、權限、排行榜分流與報表。新版經典牌池共有 17 種方塊，包含 2 至 5 格的橫條與直條各四種。每個長度各占一個抽牌名額，兩個方向都能放下時各有一半機率。其他形狀的新方向與 3×3 方塊留待獨立實驗。
