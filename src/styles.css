@@ -98,7 +98,7 @@ body::before {
 .game-layout { display: grid; grid-template-columns: minmax(540px, 1fr) 330px; gap: clamp(38px, 6vw, 82px); align-items: start; max-width: 1120px; margin: 60px auto 0; }
 .play-column { min-width: 0; }
 .board-shell { width: min(100%, 690px); margin: 0 auto; padding: 14px; border: 1px solid rgba(217,210,195,.65); border-radius: 24px; background: rgba(255,253,247,.3); }
-.board { display: grid; grid-template-columns: repeat(8, 1fr); gap: 6px; aspect-ratio: 1; padding: 1px; }
+.board { position: relative; display: grid; grid-template-columns: repeat(8, 1fr); gap: 6px; aspect-ratio: 1; padding: 1px; }
 .board-cell { position: relative; min-width: 0; padding: 0; border: 1px solid #ddd5c6; border-radius: 12px; background: rgba(250,247,240,.82); cursor: pointer; transition: transform .16s ease, background .16s ease, border-color .16s ease; }
 .board-cell:hover { transform: scale(.95); border-color: rgba(29,106,75,.4); }
 .board-cell.filled { border-color: transparent; }
@@ -140,7 +140,7 @@ body::before {
 .score-block > span { margin-top: 4px; font-size: 16px; font-weight: 700; }
 .score-block > strong { margin: 4px 0 20px; font: 800 67px/.9 'Manrope', sans-serif; letter-spacing: -.07em; }
 .score-block > b { margin-top: 2px; font: 800 42px/.95 'Manrope', sans-serif; letter-spacing: -.07em; }
-.score-block em { width: fit-content; margin-top: 10px; padding: 5px 10px; border-radius: 999px; background: rgba(231,119,97,.15); color: #a75342; font-size: 12px; font-style: normal; font-weight: 800; }
+.score-block .combo-badge { width: fit-content; margin-top: 10px; padding: 5px 10px; border-radius: 999px; background: rgba(231,119,97,.15); color: #a75342; font-size: 12px; font-style: normal; font-weight: 800; }
 .rail-rule { height: 1px; margin: 32px 0; background: rgba(24,51,43,.2); }
 .daily-card { display: grid; grid-template-columns: 31px 1fr; gap: 14px; padding: 4px 0; background: transparent; }
 .daily-card h2 { margin: 0 0 7px; font: 700 16px 'Manrope', sans-serif; }
@@ -160,7 +160,7 @@ body::before {
 
 .modal-backdrop { position: fixed; inset: 0; z-index: 30; display: grid; place-items: center; padding: 22px; background: rgba(24,51,43,.28); backdrop-filter: blur(4px); }
 .modal { width: min(100%, 420px); padding: 28px; border: 1px solid rgba(217,210,195,.9); border-radius: 24px; background: #fbf8f0; box-shadow: 0 22px 70px rgba(24,51,43,.2); animation: modal-in .22s ease both; }
-.modal-wide { width: min(100%, 560px); }
+.modal-wide { width: min(100%, 560px); max-height: calc(100dvh - 44px); overflow-y: auto; overscroll-behavior: contain; }
 @keyframes modal-in { from { opacity: 0; transform: translateY(10px) scale(.98); } to { opacity: 1; transform: none; } }
 .modal-heading { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 23px; }
 .modal-heading h2 { margin: 0; font: 800 27px 'Manrope', sans-serif; letter-spacing: -.05em; }
@@ -168,6 +168,7 @@ body::before {
 .modal-buttons { display: grid; gap: 10px; }
 .modal-kicker { margin: 0 0 7px; color: var(--muted); font-size: 13px; font-weight: 700; }
 .gameover-content { text-align: center; }
+.end-clear { margin: 8px auto 16px; color: var(--forest); font-weight: 800; }
 .gameover-score { display: block; margin: 0 0 28px; font: 800 68px/.95 'Manrope', sans-serif; letter-spacing: -.08em; }
 .how-list { display: grid; gap: 17px; margin: 0 0 24px; padding: 0; list-style: none; }
 .how-list li { display: grid; grid-template-columns: 31px 1fr; align-items: start; gap: 12px; }
@@ -256,7 +257,7 @@ body::before {
   .score-block > strong { margin: 0 0 7px; font-size: 45px; }
   .score-block > b { font-size: 34px; }
   .score-block > span:nth-of-type(2) { grid-column: 1; }
-  .score-block > em { grid-column: 2; grid-row: 2; margin: 0; }
+  .score-block > .combo-badge { grid-column: 2; grid-row: 2; margin: 0; }
   .rail-rule { display: none; }
   .daily-card { align-self: center; }
   .turn-button, .rail-home { grid-column: span 1; }
@@ -285,7 +286,7 @@ body::before {
   .mobile-scorebar > div { display: grid; gap: 2px; }
   .mobile-scorebar span { color: var(--muted); font-size: 11px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; }
   .mobile-scorebar strong { font: 800 27px 'Manrope', sans-serif; letter-spacing: -.06em; }
-  .mobile-scorebar b { padding: 5px 9px; border-radius: 999px; background: rgba(231,119,97,.14); color: #a75342; font-size: 11px; }
+  .mobile-scorebar .combo-badge { padding: 5px 9px; border-radius: 999px; background: rgba(231,119,97,.14); color: #a75342; font-size: 11px; }
   .board-shell { padding: 9px; border-radius: 19px; }
   .board { gap: 4px; }
   .board-cell { border-radius: 7px; }

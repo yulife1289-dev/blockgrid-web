@@ -41,7 +41,7 @@ export function PieceShape({ piece, small = false }) {
   );
 }
 
-export function Board({ game, selectedPiece, previewOrigin, onHover, onPlace, flashCells, invalid, boardRef, isDragging }) {
+export function Board({ game, selectedPiece, previewOrigin, onHover, onPlace, flashCells, invalid, boardRef, isDragging, overlay, targetCells, targetOrigin, language = 'zh-Hant' }) {
   const [active, setActive] = useState([0, 0]); // roving tabindex: only this cell is tabbable
   const preview = useMemo(() => {
     if (!selectedPiece || !previewOrigin) return { state: null, cells: new Set() };
@@ -66,14 +66,19 @@ export function Board({ game, selectedPiece, previewOrigin, onHover, onPlace, fl
 
   return (
     <div className={`board-shell ${invalid ? 'board-shake' : ''} ${isDragging ? 'board-active' : ''}`}>
-      <div ref={boardRef} className="board" role="grid" aria-label="遊戲棋盤" onKeyDown={moveFocus}>
+      <div ref={boardRef} className="board" role="grid" aria-label={language === 'en' ? 'Game board' : '遊戲棋盤'} onKeyDown={moveFocus}>
         {game.board.map((value, index) => {
           const row = Math.floor(index / BOARD_SIZE);
           const col = index % BOARD_SIZE;
           const key = `${row}-${col}`;
           const isPreview = preview.cells.has(key);
           const isFlash = flashCells.has(key);
-          const previewStatus = isPreview ? (preview.state === 'valid' ? '，可放置' : '，無法放置') : '';
+          const targetStart = row === targetOrigin?.[0] && col === targetOrigin?.[1];
+          const cellLabel = language === 'en'
+            ? `Row ${row + 1}, column ${col + 1}, ${value >= 0 ? 'occupied' : 'empty'}`
+            : `${row + 1} 列 ${col + 1} 行${value >= 0 ? '，已填滿' : '，空白'}`;
+          const placement = language === 'en' ? [', fits', ', blocked'] : ['，可放置', '，無法放置'];
+          const previewStatus = isPreview ? placement[preview.state === 'valid' ? 0 : 1] : '';
           return (
             <button
               data-board-cell
@@ -83,21 +88,22 @@ export function Board({ game, selectedPiece, previewOrigin, onHover, onPlace, fl
               key={key}
               role="gridcell"
               tabIndex={row === active[0] && col === active[1] ? 0 : -1}
-              aria-label={`${row + 1} 列 ${col + 1} 行${value >= 0 ? '，已填滿' : '，空白'}${previewStatus}`}
+              aria-label={cellLabel + previewStatus + (targetStart ? (language === 'en' ? ', starting square' : '，起始格') : '')}
               onMouseEnter={() => onHover(row, col)}
               onFocus={() => { setActive([row, col]); onHover(row, col); }}
               onClick={() => { if (!isDragging) onPlace(row, col); }}
-            />
+            >{targetCells?.has(key) && <span className={targetStart ? 'effects-target effects-start' : 'effects-target'} aria-hidden="true" />}</button>
           );
         })}
+        {overlay}
       </div>
     </div>
   );
 }
 
-export function PieceTray({ tray, selectedPieceId, draggingPieceId, onSelect, onDragStart }) {
+export function PieceTray({ tray, selectedPieceId, draggingPieceId, onSelect, onDragStart, language = 'zh-Hant' }) {
   return (
-    <div className="tray" aria-label="可用方塊">
+    <div className="tray" aria-label={language === 'en' ? 'Available pieces' : '可用方塊'}>
       {tray.map((piece) => {
         const selected = selectedPieceId === piece.id;
         return (
@@ -112,7 +118,7 @@ export function PieceTray({ tray, selectedPieceId, draggingPieceId, onSelect, on
             }}
             aria-pressed={selected}
             aria-grabbed={draggingPieceId === piece.id}
-            aria-label={`選取 ${piece.shape.id} 方塊`}
+            aria-label={language === 'en' ? `Select ${piece.shape.id} piece` : `選取 ${piece.shape.id} 方塊`}
           >
             <PieceShape piece={piece} />
           </button>
@@ -233,12 +239,13 @@ function LeaderboardSubmit({ t, status, onRetry }) {
   );
 }
 
-export function ClassicEndModal({ t, game, playerName, bestScore, leaderboardStatus, onRetryLeaderboard, onPlayAgain, onHome, onPractice, eligible, practiceUsed }) {
+export function ClassicEndModal({ t, game, playerName, bestScore, leaderboardStatus, onRetryLeaderboard, onPlayAgain, onHome, onPractice, eligible, practiceUsed, clearSummary }) {
   const newBest = game.score > 0 && game.score >= bestScore;
   return (
     <Modal title={t('gameOver')} onClose={onHome}>
       <div className="gameover-content">
         <p className="modal-kicker">{playerName}</p>
+        {clearSummary && <p className="end-clear" role="status">{clearSummary}</p>}
         <strong className="gameover-score">{game.score.toLocaleString()}</strong>
         {newBest && <p className="new-best"><Icon name="trophy" size={18} />{t('newBest')}</p>}
         <LeaderboardSubmit t={t} status={leaderboardStatus} onRetry={onRetryLeaderboard} />
@@ -256,7 +263,7 @@ export function ClassicEndModal({ t, game, playerName, bestScore, leaderboardSta
   );
 }
 
-export function DailyEndModal({ t, language, game, onContinue, onFinish, onRetry, onHome }) {
+export function DailyEndModal({ t, language, game, onContinue, onFinish, onRetry, onHome, clearSummary }) {
   const goal = game.dailyGoal ? 5 : null;
   const reached = Boolean(game.goalReached);
   const over = Boolean(game.over);
@@ -266,6 +273,7 @@ export function DailyEndModal({ t, language, game, onContinue, onFinish, onRetry
     <Modal title={reached ? t('dailyComplete') : t('gameOver')} onClose={canContinue ? onFinish : onHome}>
       <div className="gameover-content">
         {reached && <p className="new-best"><Icon name="check" size={18} />{t('goalReachedMsg')}</p>}
+        {clearSummary && <p className="end-clear" role="status">{clearSummary}</p>}
         <strong className="gameover-score">{game.score.toLocaleString()}</strong>
         <p className="daily-progress">{goal ? t('dailyGoalLabel') : t('dailyProgress')} · {progressValue}</p>
         <p className="daily-refresh"><Icon name="calendar" size={16} />{dailyRefreshText(language)}</p>

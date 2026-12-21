@@ -202,6 +202,7 @@ export function createGame(mode = 'classic', options = {}) {
     challengeDate,
     seedKey,
     experiment: options.experiment,
+    effectsEnabled: Boolean(options.effectsEnabled),
     replayEnabled: Boolean(options.replayEnabled),
     dailyGoal,
     board,
@@ -224,7 +225,7 @@ export function scoreTurn(placedCells, linesCleared, combo) {
 }
 
 // Apply one placement and clear completed rows/columns simultaneously. Pure.
-function resolveBoard(prevBoard, piece, row, col) {
+function resolveBoard(prevBoard, piece, row, col, clearedCells) {
   const board = [...prevBoard];
   cellsFor(piece, row, col).forEach(([cellRow, cellCol]) => {
     board[boardIndex(cellRow, cellCol)] = COLORS.indexOf(piece.color);
@@ -238,9 +239,11 @@ function resolveBoard(prevBoard, piece, row, col) {
   columns.forEach((clearCol) => Array.from({ length: BOARD_SIZE }, (_, clearRow) => cleared.add(`${clearRow}-${clearCol}`)));
   cleared.forEach((key) => {
     const [clearRow, clearCol] = key.split('-').map(Number);
-    board[boardIndex(clearRow, clearCol)] = EMPTY;
+    const index = boardIndex(clearRow, clearCol);
+    if (clearedCells) clearedCells.push({ row: clearRow, col: clearCol, color: COLORS[board[index]] });
+    board[index] = EMPTY;
   });
-  return { board, cleared, linesCleared: rows.length + columns.length };
+  return { board, cleared, rows, columns, linesCleared: rows.length + columns.length };
 }
 
 export function placeTurn(game, piece, row, col) {
@@ -248,9 +251,11 @@ export function placeTurn(game, piece, row, col) {
   const offered = game.tray.find(candidate => candidate.id === piece?.id);
   if (!offered || !canPlace(game.board, offered, row, col)) return null;
   piece = offered;
-  const { board, cleared, linesCleared } = resolveBoard(game.board, piece, row, col);
+  const cells = [];
+  const { board, cleared, rows, columns, linesCleared } = resolveBoard(game.board, piece, row, col, cells);
   const combo = linesCleared ? (game.combo ?? 0) + 1 : 0;
-  const score = (game.score ?? 0) + scoreTurn(piece.shape.offsets.length, linesCleared, combo);
+  const points = scoreTurn(piece.shape.offsets.length, linesCleared, combo);
+  const score = (game.score ?? 0) + points;
   const moves = (game.moves ?? 0) + 1;
   const lines = (game.lines ?? 0) + linesCleared;
   const goalReached = Boolean(game.goalReached || (game.mode === 'daily' && game.dailyGoal
@@ -274,10 +279,22 @@ export function placeTurn(game, piece, row, col) {
   const missed = game.dailyGoal && !goalReached && moves >= DAILY_GOAL_MOVE_LIMIT;
   const over = naturalOver || missed;
 
+  // Ephemeral per-turn descriptor for effects; never persisted on the game.
+  const feedback = linesCleared === 0 ? null : {
+    rows,
+    columns,
+    cells,
+    lines: linesCleared,
+    combo,
+    points,
+    perfect: linesCleared > 0 && board.every((cell) => cell === EMPTY),
+  };
+
   return {
     game: { ...game, board, tray: nextTray, score, combo, moves, lines, goalReached, over, lastRack },
     cleared,
     linesCleared,
+    feedback,
   };
 }
 

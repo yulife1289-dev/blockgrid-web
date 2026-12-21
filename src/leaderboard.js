@@ -1,4 +1,4 @@
-import { client } from './supabase.js';
+import { getClient, isSupabaseConfigured } from './supabase.js';
 
 export const MAX_PLAYER_NAME_LENGTH = 20;
 
@@ -24,7 +24,8 @@ function storeFor(ruleVersion) {
   return STORES[ruleVersion];
 }
 
-export const isLeaderboardConfigured = Boolean(client);
+// Sync, driven by valid config — the SDK is only loaded by the async calls below.
+export const isLeaderboardConfigured = isSupabaseConfigured;
 
 const ENTRY_COLS = 'id, player_name, score, created_at';
 
@@ -38,6 +39,7 @@ function mapEntry(entry) {
 }
 
 export async function fetchLeaderboard(limit = 50, ruleVersion = 'v1') {
+  const client = await getClient();
   if (!client) return [];
 
   const { data, error } = await client
@@ -53,6 +55,7 @@ export async function fetchLeaderboard(limit = 50, ruleVersion = 'v1') {
 }
 
 export async function submitLeaderboardScore({ playerName, score, gameId, ruleVersion = 'v1' }) {
+  const client = await getClient();
   if (!client) throw new Error('Leaderboard is not configured');
 
   const safeName = normalizePlayerName(playerName);

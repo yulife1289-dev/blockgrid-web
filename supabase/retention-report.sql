@@ -89,6 +89,49 @@ group by stage, arm
 order by stage, arm;
 
 -- ===========================================================================
+-- 1c. EFFECTS cohort — 24h distinct-game first-move rate ACROSS modes, per stage+arm.
+--     Anchor = each browser's FIRST official `first_move` in ANY mode (classic or
+--     daily). The mode whitelist means practice/demo never anchor or convert.
+--     stage/arm pinned FROM THE ANCHOR row (per-stage distinct on → a browser's older
+--     baseline exposure keeps its own baseline anchor and never removes it from
+--     effects). Converted = a first_move in a DIFFERENT real game (either mode),
+--     STRICTLY AFTER the anchor and within 24h (same-game resume is not a conversion).
+--     Compare the concurrent control and treatment within stage='effects'. Baseline
+--     rows are reported separately for the pre-period. Only
+--     mature anchors (full 24h window elapsed) count.
+-- ===========================================================================
+with effects_anchor as (
+  select distinct on (stage, arm, browser_id)
+         browser_id, stage, arm,
+         occurred_at as anchor_at, game_id as anchor_game
+  from public.telemetry_events
+  where event_type = 'first_move' and mode in ('classic', 'daily')
+    and stage in ('effects', 'baseline')
+  order by stage, arm, browser_id, occurred_at, game_id
+),
+effects_converted as (
+  select a.browser_id, a.stage, a.arm,
+    exists (
+      select 1 from public.telemetry_events fm
+      where fm.browser_id = a.browser_id
+        and fm.event_type = 'first_move'
+        and fm.mode in ('classic','daily')
+        and fm.game_id is distinct from a.anchor_game   -- a different game
+        and fm.occurred_at > a.anchor_at                -- strictly after the anchor
+        and fm.occurred_at <= a.anchor_at + interval '24 hours'
+    ) as converted
+  from effects_anchor a
+  where a.anchor_at <= now() - interval '24 hours'      -- mature anchors only
+)
+select stage, arm,
+       count(*) as cohort_size,
+       count(*) filter (where converted) as converted,
+       round(100.0 * count(*) filter (where converted) / nullif(count(*), 0), 1) as pct_24h_distinct_game
+from effects_converted
+group by stage, arm
+order by stage, arm;
+
+-- ===========================================================================
 -- 2. Daily retention (D1 and D7), per mode + stage + arm. active_day is one row
 --    per UTC day per mode; active_day uses the UTC date of actual play.
 --    d0 = first active date. D1 = active again on d0+1. D7 = active again on the exact seventh day. stage/arm are pinned at d0 (no baseline/arm mixing).

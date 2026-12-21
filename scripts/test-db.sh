@@ -22,4 +22,8 @@ grep -Fxq 'replay|treatment|1|1|100.0' <<< "$report"
 grep -Fxq 'pool|control|1|1|100.0' <<< "$report"
 # An actual return on day 1 and day 3 is a D1 return, never a D7 return.
 grep -Fxq 'daily|daily|control|1|1|100.0|1|0|0.0' <<< "$report"
+# Effects: cross-mode second-game move converts (treatment); same-game resume does not
+# (control); the 2h-old anchor is too immature to count in either arm.
+grep -Fxq 'effects|treatment|1|1|100.0' <<< "$report"
+grep -Fxq 'effects|control|1|0|0.0' <<< "$report"
 echo 'Database permissions, separate rankings, and measured cohort results verified.'

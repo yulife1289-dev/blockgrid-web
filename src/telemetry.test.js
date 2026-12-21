@@ -7,6 +7,7 @@ import {
   isAllowedEventType,
   insertSender,
   ALLOWED_EVENTS,
+  browserId as defaultBrowserId,
 } from './telemetry.js';
 
 function memStore() {
@@ -216,6 +217,54 @@ test('flush drops only acknowledged ids, keeping events enqueued during the send
   assert.equal(q.length, 1);
   assert.equal(q[0].game_id, 'b'); // b survived; a was acknowledged and removed
   assert.equal(sent.length, 1);
+});
+
+test('default export is lazy: no module-load storage writes; first use keeps an existing sentinel', () => {
+  // Importing telemetry.js (done at top of file) must not have instantiated the default
+  // instance — so the probe never ran yet. Now install storage with a pre-existing value
+  // at the probe key; first use must detect storage without clobbering that value.
+  const map = new Map([['__bg_t__', 'preexisting']]);
+  const writes = [];
+  const fakeLS = {
+    getItem: (k) => (map.has(k) ? map.get(k) : null),
+    setItem: (k, v) => { writes.push(k); map.set(k, String(v)); },
+    removeItem: (k) => { writes.push(k); map.delete(k); },
+  };
+  const original = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  Object.defineProperty(globalThis, 'localStorage', { value: fakeLS, configurable: true });
+  try {
+    const id = defaultBrowserId(); // first official use → builds instance, probes storage
+    assert.ok(id && id.length > 0);
+    assert.equal(map.get('__bg_t__'), 'preexisting'); // sentinel survives the probe
+    assert.ok(writes.includes('blockgrid-bid')); // proves first-use actually ran through storage
+  } finally {
+    if (original) Object.defineProperty(globalThis, 'localStorage', original);
+    else delete globalThis.localStorage;
+  }
+});
+
+test('a send acking nothing (client not yet loaded) retains the queue and flushes on the retry', async () => {
+  // Mirrors the default instance's lazySender: a transient client-load failure acks
+  // nothing (returns []), so the batch must stay queued and the next flush delivers it.
+  const store = memStore();
+  let ready = false;
+  const sent = [];
+  const sender = async (events) => {
+    if (!ready) return []; // client unavailable → nothing landed
+    sent.push(...events);
+    return events.map((e) => e.event_id);
+  };
+  const t = createTelemetry({ storage: store, sender, isQA: () => false, autoFlush: false });
+
+  t.trackEvent('visit', { gameId: 'a' });
+  await t.flushEvents(); // client not ready → retained
+  assert.equal(sent.length, 0);
+  assert.equal(t._queue().length, 1);
+
+  ready = true;
+  await t.flushEvents(); // retry delivers
+  assert.equal(sent.length, 1);
+  assert.equal(t._queue().length, 0);
 });
 
 test('insertSender treats 23505 as success and stops on a hard error', async () => {

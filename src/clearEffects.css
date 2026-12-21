@@ -1,0 +1,175 @@
+/* Brand-colored clear overlay. Mounts inside .board (already position:relative)
+   as an absolute grid that mirrors the board's 8x8 tracks, padding and gap, so
+   children land on the exact cell rects with no layout shift. */
+
+.clear-effect-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  display: grid;
+  grid-template-columns: repeat(8, 1fr);
+  grid-template-rows: repeat(8, 1fr);
+  gap: 6px;        /* matches .board gap */
+  padding: 1px;    /* matches .board padding */
+  pointer-events: none;
+}
+/* mirror the board's responsive gap so alignment holds on mobile */
+@media (max-width: 620px) { .clear-effect-overlay { gap: 4px; } }
+
+/* display:contents so the keyed stage children place into the overlay grid.
+   The key={id} wrapper restarts animations on a new play, never on re-render. */
+.ce-stage { display: contents; }
+
+.ce-cell {
+  align-self: stretch;
+  justify-self: stretch;
+  border-radius: 12px;
+  opacity: 0;
+}
+@media (max-width: 620px) { .ce-cell { border-radius: 7px; } }
+
+.ce-color-coral { color: var(--coral); }
+.ce-color-mustard { color: var(--mustard); }
+.ce-color-sky { color: var(--sky); }
+.ce-color-forest { color: var(--forest); }
+
+/* single — original-color sweeping shrink (sweep via per-cell --d delay). The
+   animation length comes from --ce-dur (CELL_ANIM) so delay + anim never
+   exceeds the 160ms tier budget. */
+[data-tier="single"] .ce-cell {
+  background: currentColor;
+  animation: ce-shrink var(--ce-dur, 104ms) cubic-bezier(0.16, 1, 0.3, 1) both;
+  animation-delay: var(--d, 0ms);
+}
+@keyframes ce-shrink {
+  from { opacity: 0.85; transform: scale(1); }
+  to { opacity: 0; transform: scale(0.2); }
+}
+
+/* double — 280ms, parallel (delay 0) or cross radiating from the intersection
+   (delay grows with distance from the crossing cell) */
+[data-tier="double"] .ce-cell {
+  background: currentColor;
+  animation: ce-radiate var(--ce-dur, 208ms) cubic-bezier(0.16, 1, 0.3, 1) both;
+  animation-delay: var(--d, 0ms);
+}
+@keyframes ce-radiate {
+  0% { opacity: 0.9; transform: scale(1); }
+  55% { opacity: 0.6; transform: scale(1.06); }
+  100% { opacity: 0; transform: scale(0.25); }
+}
+
+/* triple+ — 400ms outlined cells plus a bounded shard burst */
+[data-tier="triple"] .ce-cell {
+  background: transparent;
+  box-shadow: inset 0 0 0 2px currentColor;
+  animation: ce-outline var(--ce-dur, 300ms) ease both;
+  animation-delay: var(--d, 0ms);
+}
+@keyframes ce-outline {
+  0% { opacity: 0; transform: scale(1.04); }
+  25% { opacity: 1; }
+  100% { opacity: 0; transform: scale(0.6); }
+}
+.ce-shard {
+  align-self: center;
+  justify-self: center;
+  width: 34%;
+  height: 34%;
+  border-radius: 4px;
+  background: currentColor;
+  opacity: 0;
+  animation: ce-shard var(--ce-dur, 300ms) cubic-bezier(0.2, 0.7, 0.3, 1) both;
+}
+/* translate in % of the shard box (bounded to ~one cell, stays on the board) */
+@keyframes ce-shard {
+  0% { opacity: 0; transform: translate(0, 0) scale(0.4); }
+  20% { opacity: 1; }
+  100% { opacity: 0; transform: translate(calc(var(--dx, 0) * 70%), calc(var(--dy, 0) * 70%)) scale(0.2); }
+}
+
+/* perfect — board is already empty; show perimeter glow, 12 palette squares, label (700ms) */
+.ce-perimeter {
+  grid-column: 1 / -1;
+  grid-row: 1 / -1;
+  border-radius: 14px;
+  animation: ce-perimeter var(--ce-after-beat) ease var(--ce-beat) both;
+}
+@keyframes ce-perimeter {
+  0% { box-shadow: inset 0 0 0 2px rgba(29, 106, 75, 0), 0 0 0 rgba(230, 177, 61, 0); }
+  40% { box-shadow: inset 0 0 0 3px rgba(29, 106, 75, 0.65), 0 0 28px rgba(230, 177, 61, 0.5); }
+  100% { box-shadow: inset 0 0 0 2px rgba(29, 106, 75, 0), 0 0 0 rgba(230, 177, 61, 0); }
+}
+.ce-palette {
+  align-self: center;
+  justify-self: center;
+  width: 52%;
+  height: 52%;
+  border-radius: 6px;
+  background: currentColor;
+  opacity: 0;
+  animation: ce-pop var(--ce-dur, 260ms) ease both;
+  animation-delay: var(--d, 0ms);
+}
+@keyframes ce-pop {
+  0% { opacity: 0; transform: scale(0); }
+  35% { opacity: 1; transform: scale(1.1); }
+  70% { opacity: 1; transform: scale(1); }
+  100% { opacity: 0; transform: scale(0.6); }
+}
+.ce-label {
+  grid-column: 1 / -1;
+  grid-row: 3 / 7;
+  display: grid;
+  place-items: center;
+  color: var(--forest);
+  font: 800 clamp(20px, 4vw, 34px) 'Manrope', sans-serif;
+  letter-spacing: -0.02em;
+  opacity: 0;
+  animation: ce-label var(--ce-after-beat) ease var(--ce-beat) both;
+}
+@keyframes ce-label {
+  0% { opacity: 0; transform: scale(0.8); }
+  30% { opacity: 1; transform: scale(1); }
+  80% { opacity: 1; }
+  100% { opacity: 0; }
+}
+
+/* reduced motion — static indicator only, no moving particles (shards are not
+   rendered). data-reduced is toggled live from matchMedia. */
+[data-reduced] .ce-cell { animation: none !important; transform: none !important; opacity: 0.55; }
+[data-reduced][data-tier="triple"] .ce-cell { opacity: 1; }
+[data-reduced] .ce-perimeter {
+  animation: none;
+  box-shadow: inset 0 0 0 3px rgba(29, 106, 75, 0.6), 0 0 22px rgba(230, 177, 61, 0.35);
+}
+[data-reduced] .ce-palette { animation: none; opacity: 1; transform: none; }
+[data-reduced] .ce-label { animation: none; opacity: 1; transform: none; }
+
+/* combo accent badge — consumer renders <span class="clear-combo" data-level=…>
+   on the score display with a key so it re-mounts per combo tick. */
+.clear-combo {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 11px;
+  border-radius: 999px;
+  background: rgba(231, 119, 97, 0.15);
+  color: #a75342;
+  font-size: 12px;
+  font-weight: 800;
+  animation: ce-combo-in 300ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+.clear-combo[data-level="2"] { background: rgba(102, 180, 209, 0.18); color: #2f6f87; }
+.clear-combo[data-level="3"] { background: rgba(230, 177, 61, 0.22); color: #8a6412; }
+.clear-combo[data-level="5"] {
+  background: linear-gradient(90deg, var(--coral), var(--mustard));
+  color: #fff;
+  box-shadow: 0 6px 16px rgba(231, 119, 97, 0.35);
+}
+@keyframes ce-combo-in {
+  from { opacity: 0; transform: translateY(4px) scale(0.9); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+[data-reduced] .clear-combo { animation: none; }
+@media (prefers-reduced-motion: reduce) { .clear-combo { animation: none; } }

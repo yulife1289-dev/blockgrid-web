@@ -3,9 +3,14 @@ import { createRoot } from 'react-dom/client';
 import { BOARD_SIZE, createGame, isDragGesture, nearestCell, placeTurn, solveRack, todayKey } from './gameLogic.js';
 import { isLeaderboardConfigured, isValidPlayerName, MAX_PLAYER_NAME_LENGTH, normalizePlayerName } from './leaderboard.js';
 import { activeGame, loadProgress, recordCredit, saveGame, setActive } from './retentionState.js';
-import { newOptions } from './rollout.js';
+import { newOptions, retryOptions } from './rollout.js';
 import { flushEvents, trackEvent } from './telemetry.js';
 import { flushScores, queueScore } from './scoreQueue.js';
+import { ClearEffectOverlay, useClearEffects } from './ClearEffects.jsx';
+// a11y announcement text comes from the pure core (the '全消！/All clear!' wording
+// authored for screen readers), not the renderer's visual label.
+import { feedbackText } from './clearEffectsCore.js';
+import { AllClearDemo, EffectsPreview } from './EffectsPreview.jsx';
 import {
   Board, ClassicEndModal, DailyEndModal, Icon, LeaderboardModal, Modal, PieceShape, PieceTray, ReplayPractice, dailyRefreshText,
 } from './RetentionViews.jsx';
@@ -222,15 +227,11 @@ function bucketOf(game) {
   return game.mode === 'daily' ? 'daily' : game.ruleVersion === 'v2' ? 'v2' : 'v1';
 }
 
-// Build an official game with pinned experiment arm/stage, seed and rule.
-// Classic never takes a seedKey, so each new classic run is fresh.
+// Build an official game with the current experiment arm/stage, seed and rule.
+// createGame consumes the option bag directly; classic carries a null seedKey,
+// so each new classic run is fresh.
 function buildGame(mode, challengeDate) {
-  const opts = newOptions(mode, challengeDate);
-  const createOptions = mode === 'classic'
-    ? { ruleVersion: opts.ruleVersion }
-    : { ruleVersion: opts.ruleVersion, challengeDate: opts.challengeDate, dailyGoal: opts.dailyGoal, seedKey: opts.seedKey };
-  const base = createGame(mode, createOptions);
-  return { ...base, experiment: opts.experiment, replayEnabled: opts.replayEnabled };
+  return createGame(mode, newOptions(mode, challengeDate));
 }
 
 function Logo({ onClick }) {
@@ -405,7 +406,7 @@ function HomeScreen({ t, bestScore, streak, progress, dailyDone, onContinue, onN
 
 function GameScreen({
   t, language, game, playerName, bestScore, onHome, onUpdate, onRestartGame, onPause, onHowTo, onSettings,
-  onOpenLeaderboard, soundOn, onToggleSound, leaderboardStatus, onRetryLeaderboard,
+  onOpenLeaderboard, soundOn, hapticsOn, obscured, onToggleSound, leaderboardStatus, onRetryLeaderboard,
   onPractice, onContinueDaily, onFinishDaily, dailyContinued,
 }) {
   const DRAG_TOUCH_LIFT = 46; // px the ghost floats above a finger so the shape stays visible
@@ -416,9 +417,13 @@ function GameScreen({
   const [tracking, setTracking] = useState(false);
   const [flashCells, setFlashCells] = useState(new Set());
   const [invalid, setInvalid] = useState(false);
-  const [notice, setNotice] = useState('');
+  const [notice, setNotice] = useState({ text: '', seq: 0 }); // seq keys the live-region child
+  const [endMove, setEndMove] = useState(null);
+  const { effect, play, cancel } = useClearEffects({ soundOn, hapticsOn });
   const boardRef = useRef(null);
   const noticeTimer = useRef(null);
+  const flashTimer = useRef(null);
+  const invalidTimer = useRef(null);
   const suppressClickRef = useRef(false);
   const dragRef = useRef(null); // { pointerId, piece, pointerType, dragging, start }
   const selectedPiece = game.tray.find((piece) => piece.id === selectedPieceId) || null;
@@ -427,14 +432,34 @@ function GameScreen({
   const shownBest = Math.max(bestScore, game.score);
 
   useEffect(() => {
+    if (obscured) cancel();
+  }, [obscured, cancel]);
+
+  useEffect(() => () => {
+    window.clearTimeout(noticeTimer.current);
+    window.clearTimeout(flashTimer.current);
+    window.clearTimeout(invalidTimer.current);
+  }, []);
+
+  useEffect(() => {
     if (selectedPieceId && !game.tray.some((piece) => piece.id === selectedPieceId)) setSelectedPieceId(null);
   }, [game.tray, selectedPieceId]);
 
   const announce = (message) => {
-    setNotice(message);
+    // Bump seq so a repeated identical message still remounts the keyed child
+    // and screen readers re-announce it.
+    setNotice((prev) => ({ text: message, seq: prev.seq + 1 }));
     window.clearTimeout(noticeTimer.current);
-    noticeTimer.current = window.setTimeout(() => setNotice(''), 1800);
+    noticeTimer.current = window.setTimeout(() => setNotice((prev) => ({ ...prev, text: '' })), 1800);
   };
+
+  // Daily runs fold goal progress into the one official announcement instead of
+  // a second live region. Reads post-move state (lines / moves).
+  const dailyTail = (g) => (g.mode === 'daily' && g.dailyGoal
+    ? (language === 'zh-Hant'
+      ? ` · 消線 ${Math.min(g.lines || 0, 5)}/5 · 剩餘 ${Math.max(0, 20 - (g.moves || 0))} 手`
+      : ` · Lines ${Math.min(g.lines || 0, 5)}/5 · ${Math.max(0, 20 - (g.moves || 0))} moves left`)
+    : '');
 
   const effectivePoint = (event, pointerType) => (
     pointerType === 'touch'
@@ -467,16 +492,37 @@ function GameScreen({
     if (!result) {
       setInvalid(true);
       announce(t('invalid'));
-      window.setTimeout(() => setInvalid(false), 420);
+      window.clearTimeout(invalidTimer.current);
+      invalidTimer.current = window.setTimeout(() => setInvalid(false), 420);
       return;
     }
-    setFlashCells(result.cleared);
     setSelectedPieceId(null);
     setPreviewOrigin(null);
-    window.setTimeout(() => setFlashCells(new Set()), 480);
     onUpdate(result.game);
-    if (result.linesCleared) announce(`${t('clear')} ${result.linesCleared} · +${result.game.score - game.score}`);
-    else announce(`${t('placed')} · +${result.game.score - game.score}`);
+
+    // Treatment moves that end the run are read by the result modal's own live
+    // region; keep the toast silent so the move is never announced twice.
+    const ends = game.effectsEnabled
+      && (result.game.over || (result.game.mode === 'daily' && result.game.goalReached && !dailyContinued));
+    if (game.effectsEnabled) {
+      play(result.feedback);
+      setEndMove(ends ? { feedback: result.feedback, points: result.game.score - game.score } : null);
+    } else {
+      window.clearTimeout(flashTimer.current);
+      setFlashCells(result.cleared);
+      flashTimer.current = window.setTimeout(() => setFlashCells(new Set()), 480);
+    }
+    if (ends) { announce(''); return; }
+
+    // One accessible announcement per move: the clear summary for treatment, or
+    // the plain placement line, plus the daily goal tail when relevant.
+    const gained = result.game.score - game.score;
+    const summary = game.effectsEnabled && result.feedback
+      ? feedbackText(result.feedback, language)
+      : result.linesCleared
+        ? `${t('clear')} ${result.linesCleared} · +${gained}`
+        : `${t('placed')} · +${gained}`;
+    announce(summary + (game.effectsEnabled ? dailyTail(result.game) : ''));
   };
 
   const cleanupDrag = () => {
@@ -556,6 +602,7 @@ function GameScreen({
 
   const startDrag = (piece, event) => {
     if (event.pointerType === 'mouse' && event.button !== 0) return;
+    if (game.effectsEnabled) cancel();
     setSelectedPieceId(piece.id); // a pure tap selects once; no ghost until the threshold is crossed
     setPreviewOrigin(null);
     dragRef.current = {
@@ -570,12 +617,19 @@ function GameScreen({
 
   const selectPiece = (piece) => {
     if (suppressClickRef.current) return;
+    if (game.effectsEnabled) cancel();
     setSelectedPieceId(piece.id);
     setPreviewOrigin(null);
   };
 
   const classicEnd = game.over && game.mode === 'classic';
   const dailyEnd = game.mode === 'daily' && (game.over || (game.goalReached && !dailyContinued));
+  const clearSummary = endMove
+    ? (endMove.feedback ? feedbackText(endMove.feedback, language) : `${t('placed')} · +${endMove.points}`) + dailyTail(game)
+    : '';
+  const comboLabel = language === 'en' ? `Combo ×${game.combo}` : `連擊 ×${game.combo}`;
+  const comboLevel = game.combo >= 5 ? 5 : game.combo >= 3 ? 3 : 2;
+  const comboBadge = game.combo > 1 && <span key={game.moves} className={effect && !obscured && !dailyEnd && !classicEnd ? 'combo-badge clear-combo' : 'combo-badge'} data-level={comboLevel}>{comboLabel}</span>;
 
   return (
     <main className="game-page page-wrap">
@@ -593,14 +647,14 @@ function GameScreen({
       </div>
       <div className="game-layout">
         <section className="play-column">
-          <div className="mobile-scorebar"><div><span>{t('score')}</span><strong>{game.score.toLocaleString()}</strong></div><div><span>{t('best')}</span><strong>{shownBest.toLocaleString()}</strong></div>{game.combo > 1 && <b>連擊 {game.combo}</b>}</div>
-          {game.mode === 'daily' && game.dailyGoal && <div className="turn-hint" role="status">{language === 'zh-Hant' ? `消線 ${Math.min(game.lines || 0,5)}/5 · 剩餘 ${Math.max(0,20-(game.moves || 0))} 手` : `Lines ${Math.min(game.lines || 0,5)}/5 · ${Math.max(0,20-(game.moves || 0))} moves left`}</div>}
-          <Board game={game} selectedPiece={activePiece} previewOrigin={previewOrigin} onHover={(row, col) => { if (!dragState) setPreviewOrigin([row, col]); }} onPlace={(row, col) => { if (!suppressClickRef.current) tryPlace(row, col); }} flashCells={flashCells} invalid={invalid} boardRef={boardRef} isDragging={Boolean(dragState)} />
+          <div className="mobile-scorebar"><div><span>{t('score')}</span><strong>{game.score.toLocaleString()}</strong></div><div><span>{t('best')}</span><strong>{shownBest.toLocaleString()}</strong></div>{comboBadge}</div>
+          {game.mode === 'daily' && game.dailyGoal && <div className="turn-hint" role={game.effectsEnabled ? undefined : 'status'}>{language === 'zh-Hant' ? `消線 ${Math.min(game.lines || 0,5)}/5 · 剩餘 ${Math.max(0,20-(game.moves || 0))} 手` : `Lines ${Math.min(game.lines || 0,5)}/5 · ${Math.max(0,20-(game.moves || 0))} moves left`}</div>}
+          <Board game={game} language={language} selectedPiece={activePiece} previewOrigin={previewOrigin} onHover={(row, col) => { if (!dragState) setPreviewOrigin([row, col]); }} onPlace={(row, col) => { if (!suppressClickRef.current) tryPlace(row, col); }} flashCells={flashCells} invalid={invalid} boardRef={boardRef} isDragging={Boolean(dragState)} overlay={effect && !dailyEnd && !classicEnd && !obscured && <ClearEffectOverlay effect={effect} language={language} />} />
           <div className="turn-hint"><span className="turn-dot" />{game.over ? t('gameOver') : (dragState ? t('dragHint') : t('placeHint'))}</div>
-          <PieceTray tray={game.tray} selectedPieceId={selectedPieceId} draggingPieceId={dragState?.pieceId} onSelect={selectPiece} onDragStart={startDrag} />
+          <PieceTray language={language} tray={game.tray} selectedPieceId={selectedPieceId} draggingPieceId={dragState?.pieceId} onSelect={selectPiece} onDragStart={startDrag} />
         </section>
         <aside className="score-rail">
-          <div className="score-block"><span>{t('score')}</span><strong>{game.score.toLocaleString()}</strong><span>{t('best')}</span><b>{shownBest.toLocaleString()}</b>{game.combo > 1 && <em>連擊 {game.combo}</em>}</div>
+          <div className="score-block"><span>{t('score')}</span><strong>{game.score.toLocaleString()}</strong><span>{t('best')}</span><b>{shownBest.toLocaleString()}</b>{comboBadge}</div>
           <div className="rail-rule" />
           <div className="daily-card"><Icon name="calendar" size={26} /><div><h2>{game.mode === 'daily' ? t('dailyToday') : t('daily')}</h2><p>{t('dailyDescription')}</p></div></div>
           <div className="rail-rule" />
@@ -609,9 +663,10 @@ function GameScreen({
         </aside>
       </div>
       {dragState && dragPosition && draggingPiece && <div className={`drag-ghost ghost-${dragState.pointerType} ${previewOrigin !== null ? 'ghost-over-board' : ''}`} style={{ left: dragPosition.x, top: dragPosition.y }} aria-hidden="true"><PieceShape piece={draggingPiece} /></div>}
-      <div className={`toast ${notice ? 'visible' : ''}`} role="status">{notice}</div>
+      <div className={`toast ${notice.text ? 'visible' : ''}`} role="status">{notice.text && <span key={notice.seq} data-seq={notice.seq}>{notice.text}</span>}</div>
       {classicEnd && (
         <ClassicEndModal
+          clearSummary={clearSummary}
           t={t}
           game={game}
           playerName={playerName}
@@ -628,10 +683,11 @@ function GameScreen({
       )}
       {dailyEnd && (
         <DailyEndModal
+          clearSummary={clearSummary}
           t={t}
           language={language}
           game={game}
-          onContinue={onContinueDaily}
+          onContinue={() => { cancel(); setEndMove(null); onContinueDaily(); }}
           onFinish={onFinishDaily}
           onRetry={onRestartGame}
           onHome={onHome}
@@ -772,7 +828,9 @@ function App() {
   const newDaily = (date) => {
     if (!playerName) { setScreen('name'); return; }
     const previous = progress.slots.daily[date];
-    playGame(previous ? createGame('daily', previous) : buildGame('daily', date));
+    // Retry replays the earlier board/goal but re-reads the live effects rollout
+    // and experiment tag; resume (resumeGame) keeps the saved game pinned.
+    playGame(previous ? createGame('daily', retryOptions(previous, date)) : buildGame('daily', date));
   };
   const resumeGame = (slotGame) => { if (!slotGame) return; playGame(slotGame, { resumed: true }); };
   const restartGame = () => { if (game?.mode === 'daily') newDaily(game.challengeDate || todayKey()); else newClassic(); };
@@ -823,6 +881,7 @@ function App() {
       )}
       {screen === 'game' && game && (
         <GameScreen
+          key={game.gameId}
           t={t}
           language={language}
           game={game}
@@ -836,6 +895,8 @@ function App() {
           onSettings={() => setModal('settings')}
           onOpenLeaderboard={() => setModal('leaderboard')}
           soundOn={soundOn}
+          hapticsOn={hapticsOn}
+          obscured={paused || Boolean(modal) || showPractice}
           onToggleSound={() => setSoundOn((value) => !value)}
           leaderboardStatus={leaderboardStatus}
           onRetryLeaderboard={retryLeaderboard}
@@ -846,8 +907,21 @@ function App() {
         />
       )}
       {showPractice && game && <ReplayPractice t={t} language={language} parent={game} onClose={() => setShowPractice(false)} />}
-      {paused && game && <Modal title={t('pause')} onClose={() => setPaused(false)}><div className="modal-buttons"><button className="primary-action" onClick={() => setPaused(false)}><Icon name="play" />{t('resume')}</button><button className="secondary-action" onClick={() => { if (window.confirm(t('confirmRestart'))) restartGame(); }}><Icon name="refresh" />{t('restart')}</button><button className="ghost-action" onClick={home}><Icon name="home" />{t('home')}</button></div></Modal>}
-      {modal === 'how' && <Modal title={t('howTitle')} onClose={() => setModal(null)} wide><ol className="how-list">{[t('how1'), t('how2'), t('how3'), t('how4'), t('how5')].map((item, index) => <li key={item}><span>{index + 1}</span><p>{item}</p></li>)}</ol><button className="primary-action modal-close" onClick={() => setModal(null)}>{t('done')}</button></Modal>}
+      {paused && game && !modal && (
+        <Modal title={t('pause')} onClose={() => setPaused(false)}>
+          <div className="modal-buttons">
+            <button className="primary-action" onClick={() => setPaused(false)}><Icon name="play" />{t('resume')}</button>
+            {game.effectsEnabled && <button className="secondary-action" onClick={() => setModal('how')}><Icon name="help" />{t('howToPlay')}</button>}
+            <button className="secondary-action" onClick={() => { if (window.confirm(t('confirmRestart'))) restartGame(); }}><Icon name="refresh" />{t('restart')}</button>
+            <button className="ghost-action" onClick={home}><Icon name="home" />{t('home')}</button>
+          </div>
+        </Modal>
+      )}
+      {modal === 'how' && <Modal title={t('howTitle')} onClose={() => setModal(null)} wide>
+        <ol className="how-list">{[t('how1'), t('how2'), t('how3'), t('how4'), t('how5')].map((item, index) => <li key={item}><span>{index + 1}</span><p>{item}</p></li>)}</ol>
+        {(screen === 'game' ? game?.effectsEnabled : classicOptions.effectsEnabled) && <AllClearDemo language={language} soundOn={soundOn} hapticsOn={hapticsOn} />}
+        <button className="primary-action modal-close" onClick={() => setModal(null)}>{t('done')}</button>
+      </Modal>}
       {modal === 'daily' && <DailyModal t={t} language={language} progress={progress} onPlay={newDaily} onResume={resumeGame} onRetry={newDaily} onClose={() => setModal(null)} />}
       {modal === 'leaderboard' && <LeaderboardModal t={t} language={language} ruleVersion={screen === 'game' && game?.mode === 'classic' ? game.ruleVersion : classicOptions.ruleVersion} onClose={() => setModal(null)} />}
       {modal === 'settings' && <SettingsModal t={t} language={language} playerName={playerName} soundOn={soundOn} hapticsOn={hapticsOn} onToggleSound={() => setSoundOn((value) => !value)} onToggleHaptics={() => setHapticsOn((value) => !value)} onToggleLanguage={() => setLanguage((value) => value === 'zh-Hant' ? 'en' : 'zh-Hant')} onSaveName={saveName} onClose={() => setModal(null)} />}
@@ -861,4 +935,5 @@ function App() {
   );
 }
 
-createRoot(document.getElementById('root')).render(<App />);
+const preview = new URLSearchParams(window.location.search).get('preview') === 'effects';
+createRoot(document.getElementById('root')).render(preview ? <EffectsPreview /> : <App />);

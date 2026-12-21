@@ -1,4 +1,4 @@
-import { client } from './supabase.js';
+import { getClient, isSupabaseConfigured } from './supabase.js';
 
 // Anonymous, insert-only retention telemetry. No player names, no board state —
 // only the fields below ever leave the browser.
@@ -86,10 +86,13 @@ function memoryStorage() {
 
 function safeStorage() {
   try {
+    const ls = globalThis.localStorage;
     const probe = '__bg_t__';
-    globalThis.localStorage.setItem(probe, '1');
-    globalThis.localStorage.removeItem(probe);
-    return globalThis.localStorage;
+    const had = ls.getItem(probe); // preserve any existing value — never clobber a real sentinel
+    ls.setItem(probe, '1');
+    if (had === null) ls.removeItem(probe);
+    else ls.setItem(probe, had); // restore prior value exactly
+    return ls;
   } catch {
     return memoryStorage(); // storage blocked/absent → in-memory, stable for the session
   }
@@ -203,16 +206,41 @@ export function insertSender(client) {
   };
 }
 
-const defaultSender = client ? insertSender(client) : null;
+// Loads the Supabase client on the first real send only — never at import or during
+// preview. A transient client-load failure acks nothing, so the batch stays queued
+// and the next flush retries. getClient memoizes, so the wrapped sender is built once.
+let realSender = null;
+async function lazySender(events) {
+  if (!realSender) {
+    let client;
+    try {
+      client = await getClient();
+    } catch {
+      return []; // keep queued for retry
+    }
+    if (!client) return [];
+    realSender = insertSender(client);
+  }
+  return realSender(events);
+}
 
-const instance = createTelemetry({ sender: defaultSender });
+// Lazy: importing this module must not touch storage or the network. The default
+// instance (and its safeStorage probe) is built on first official track/flush/browserId,
+// so a standalone preview that merely imports telemetry stays side-effect free.
+let instance;
+function getInstance() {
+  if (!instance) {
+    instance = createTelemetry({ sender: isSupabaseConfigured ? lazySender : null });
+  }
+  return instance;
+}
 
 export function trackEvent(type, game, extra) {
-  return instance.trackEvent(type, game, extra);
+  return getInstance().trackEvent(type, game, extra);
 }
 export function flushEvents() {
-  return instance.flushEvents();
+  return getInstance().flushEvents();
 }
 export function browserId() {
-  return instance.browserId();
+  return getInstance().browserId();
 }

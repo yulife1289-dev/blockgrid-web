@@ -45,6 +45,7 @@ jobs:
           VITE_REPLAY_WINNER: ${{ vars.VITE_REPLAY_WINNER }}
           VITE_POOL_WINNER: ${{ vars.VITE_POOL_WINNER }}
           VITE_DAILY_WINNER: ${{ vars.VITE_DAILY_WINNER }}
+          VITE_EFFECTS_WINNER: ${{ vars.VITE_EFFECTS_WINNER }}
           VITE_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}
           VITE_SUPABASE_ANON_KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY }}
       - name: Upload Pages artifact

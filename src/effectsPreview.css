@@ -1,0 +1,75 @@
+/* Clear-effects preview. Reuses app tokens/classes from styles.css; only the
+   preview-specific layout lives here. */
+
+.effects-preview { padding: clamp(18px, 4vw, 40px) 0 48px; }
+
+.effects-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 16px;
+  margin-bottom: 20px;
+}
+.effects-head h1 { margin: 0; font-size: clamp(22px, 3vw, 30px); color: var(--ink); }
+.effects-head p { margin: 6px 0 0; max-width: 46ch; color: var(--muted); font-size: 14px; line-height: 1.5; }
+
+.effects-switches { display: flex; flex-wrap: wrap; gap: 14px; }
+.effects-switch { display: inline-flex; align-items: center; gap: 6px; }
+.effects-switch-label {
+  margin-right: 2px;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 800;
+  letter-spacing: .04em;
+  text-transform: uppercase;
+}
+
+.effects-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 18px;
+  padding-bottom: 16px;
+  border-bottom: 1px solid var(--line);
+}
+
+.effects-stage { max-width: 560px; margin: 0 auto; }
+.effects-target {
+  position: absolute;
+  inset: 1px;
+  z-index: 1;
+  border: 2px solid var(--forest);
+  border-radius: inherit;
+  background: rgba(29, 106, 75, .12);
+  pointer-events: none;
+}
+.effects-target.effects-start { border: 3px dashed var(--forest-dark); }
+.effects-instruction { margin: 12px 0 0; text-align: center; }
+.effects-lang { display: flex; gap: 8px; margin: 0; padding: 4px 8px; border: 1px solid var(--line); border-radius: 8px; }
+.effects-radio, .effects-switch-toggle { cursor: pointer; }
+.effects-radio input { accent-color: var(--forest); }
+.effects-switch-toggle { min-width: 44px; min-height: 40px; border: 1px solid var(--line); border-radius: 9px; background: var(--paper); }
+.effects-switch-toggle.on { background: var(--forest); color: white; }
+
+.effects-status {
+  min-height: 24px;
+  margin: 10px 0 14px;
+  color: var(--ink);
+  font-size: 15px;
+  font-weight: 700;
+  text-align: center;
+}
+
+.effects-replay { width: 100%; margin-top: 12px; }
+
+/* Compact variant embedded in the How-to-play modal. */
+.effects-demo { margin: 4px 0 22px; }
+.effects-demo-hint { margin: 0 0 12px; color: var(--muted); font-size: 13px; line-height: 1.5; text-align: center; }
+.effects-demo .effects-stage { max-width: 360px; }
+.effects-demo .effects-replay { min-height: 40px; }
+
+@media (max-width: 640px) {
+  .effects-head { flex-direction: column; align-items: stretch; }
+  .effects-switches { justify-content: space-between; }
+}
