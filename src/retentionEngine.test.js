@@ -7,10 +7,12 @@ import {
   canPlace,
   createGame,
   placeTurn,
+  scoreTurn,
   solveRack,
   createPracticeGame,
   shapesForRule,
 } from './gameLogic.js';
+import { retryOptionsFor } from './rollout.js';
 
 const dot = (id = 'dot-x') => ({ id, shape: SHAPES[0], color: 'coral' });
 const emptyBoard = () => Array.from({ length: BOARD_SIZE * BOARD_SIZE }, () => EMPTY);
@@ -33,9 +35,9 @@ function replay(board, pieces, placements) {
   return { game, clears };
 }
 
-test('shapesForRule: v2 adds short lines/verticals, v1 keeps the original set', () => {
-  const v1 = shapesForRule('v1').map((s) => s.id);
-  const v2 = shapesForRule('v2').map((s) => s.id);
+test('(legacy) shapesForRule: v2 adds short lines/verticals, v1 keeps the original set', () => {
+  const v1 = shapesForRule('v1', 'legacy').map((s) => s.id);
+  const v2 = shapesForRule('v2', 'legacy').map((s) => s.id);
   for (const id of ['line2', 'vertical2', 'vertical3']) {
     assert.equal(v1.includes(id), false);
     assert.equal(v2.includes(id), true);
@@ -51,22 +53,10 @@ test('v2 classic deal is reproducible from the same seedKey', () => {
   assert.deepEqual(a.tray.map((p) => p.color), b.tray.map((p) => p.color));
 });
 
-test('v2 deal yields 3 distinct pieces and never two directions of one group', () => {
-  const groups = [
-    ['line2', 'vertical2'], ['line3', 'vertical3'],
-    ['line4', 'vertical4'], ['line5', 'vertical5'],
-  ];
-  for (let n = 0; n < 60; n += 1) {
-    const { tray } = createGame('classic', { ruleVersion: 'v2', seedKey: `g-${n}` });
-    assert.equal(tray.length, 3);
-    const ids = tray.map((p) => p.id);
-    assert.equal(new Set(ids).size, 3);
-    const shapeIds = tray.map((p) => p.shape.id);
-    for (const [a, b] of groups) {
-      assert.equal(shapeIds.includes(a) && shapeIds.includes(b), false, `group ${a}/${b} dealt twice`);
-    }
-  }
-});
+// Production bug guard: classic v2 must never offer a bar and its transpose
+// (same length, both directions) in one tray. Checks initial deal AND engine
+// refills, across the live standard28 catalog and the legacy pool. Lives below
+// the geometry helpers, so it is defined after them (see end of file).
 
 test('createGame stores retention counters and a classic rack snapshot', () => {
   const game = createGame('classic', { ruleVersion: 'v2', challengeDate: '2026-12-20', dailyGoal: true });
@@ -162,14 +152,14 @@ test('createPracticeGame replays the rack without refill and leaves parent intac
   assert.equal(parent.board.every((cell) => cell === EMPTY), true);
 });
 
-test('v2 pool exposes all 8 bar geometries (17 shapes) and deals each of them', () => {
-  const shapes = shapesForRule('v2');
+test('(legacy) v2 pool exposes all 8 bar geometries (17 shapes) and deals each of them', () => {
+  const shapes = shapesForRule('v2', 'legacy');
   const byId = new Map(shapes.map(shape => [shape.id, shape.offsets]));
   assert.equal(shapes.length, 17);
   assert.equal(byId.size, shapes.length);
   const dealt = new Set();
   for (let n = 0; n < 200; n += 1) {
-    createGame('classic', { ruleVersion: 'v2', seedKey: `bar-${n}` }).tray.forEach((p) => dealt.add(p.shape.id));
+    createGame('classic', { ruleVersion: 'v2', catalogVersion: 'legacy', seedKey: `bar-${n}` }).tray.forEach((p) => dealt.add(p.shape.id));
   }
   for (const length of [2, 3, 4, 5]) {
     const steps = Array.from({ length }, (_, index) => index);
@@ -179,7 +169,7 @@ test('v2 pool exposes all 8 bar geometries (17 shapes) and deals each of them', 
   }
 });
 
-test('v2 rack refill deals long bars in the only direction that fits', () => {
+test('(legacy) v2 rack refill deals long bars in the only direction that fits', () => {
   for (const vertical of [false, true]) {
     // Diagonal gaps prevent completed lines. A single empty edge fits long bars.
     const board = emptyBoard().map((_, index) => {
@@ -189,7 +179,7 @@ test('v2 rack refill deals long bars in the only direction that fits', () => {
     const [row, col] = vertical ? [1, 5] : [5, 1];
     board[row * BOARD_SIZE + col] = EMPTY;
     const lastPiece = dot();
-    const game = { ...createGame('classic', { ruleVersion: 'v2' }), board, tray: [lastPiece] };
+    const game = { ...createGame('classic', { ruleVersion: 'v2', catalogVersion: 'legacy' }), board, tray: [lastPiece] };
     const seen = new Set();
     for (let score = 0; score < 800; score += 10) {
       const next = placeTurn({ ...game, score }, lastPiece, row, col);
@@ -209,4 +199,198 @@ test('one line never completes the five-line goal and a foreign or terminal move
   assert.equal(placeTurn(game, game.tray[0], 0, 7).game.goalReached, false);
   assert.equal(placeTurn(game, dot('foreign'), 0, 7), null);
   assert.equal(placeTurn({ ...game, over: true }, game.tray[0], 0, 7), null);
+});
+
+// --- standard28 catalog regression ---------------------------------------
+// Geometry-level helpers: a shape is identified by its normalized (translated to
+// origin, sorted) offset set, independent of id/order. Transpose swaps row/col.
+const norm = (offsets) => {
+  const minR = Math.min(...offsets.map(([r]) => r));
+  const minC = Math.min(...offsets.map(([, c]) => c));
+  return offsets.map(([r, c]) => [r - minR, c - minC]).sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+};
+const geoKey = (offsets) => JSON.stringify(norm(offsets));
+const transpose = (offsets) => offsets.map(([r, c]) => [c, r]);
+const isConnected = (offsets) => {
+  const cells = new Set(offsets.map(([r, c]) => `${r},${c}`));
+  const seen = new Set();
+  const stack = [offsets[0]];
+  while (stack.length) {
+    const [r, c] = stack.pop();
+    const k = `${r},${c}`;
+    if (seen.has(k)) continue;
+    seen.add(k);
+    for (const [dr, dc] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+      if (cells.has(`${r + dr},${c + dc}`)) stack.push([r + dr, c + dc]);
+    }
+  }
+  return seen.size === offsets.length;
+};
+// Walk real play (any legal placement) so refills come from the engine itself.
+const anyCell = (board, piece) => {
+  for (let r = 0; r < BOARD_SIZE; r += 1) for (let c = 0; c < BOARD_SIZE; c += 1) if (canPlace(board, piece, r, c)) return [r, c];
+  return null;
+};
+function collectDealt(game, maxMoves, into) {
+  let g = game;
+  for (const p of g.tray) into.add(geoKey(p.shape.offsets));
+  for (let m = 0; m < maxMoves && !g.over; m += 1) {
+    const piece = g.tray.find((p) => anyCell(g.board, p));
+    if (!piece) break;
+    const [row, col] = anyCell(g.board, piece);
+    const next = placeTurn(g, piece, row, col);
+    if (!next) break;
+    g = next.game;
+    for (const p of g.tray) into.add(geoKey(p.shape.offsets));
+  }
+  return g;
+}
+// Every tray the engine produces during real play: the initial deal plus each
+// refill (a placement can only yield a 3-piece tray by refilling an empty one).
+function playTrays(game, maxMoves) {
+  const trays = [game.tray];
+  let g = game;
+  for (let m = 0; m < maxMoves && !g.over; m += 1) {
+    const piece = g.tray.find((p) => anyCell(g.board, p));
+    if (!piece) break;
+    const [row, col] = anyCell(g.board, piece);
+    const next = placeTurn(g, piece, row, col);
+    if (!next) break;
+    g = next.game;
+    if (g.tray.length === 3) trays.push(g.tray);
+  }
+  return trays;
+}
+const BAR_DIRECTIONS = [2, 3, 4, 5].map((len) => ({
+  len,
+  h: geoKey(Array.from({ length: len }, (_, i) => [0, i])),
+  v: geoKey(Array.from({ length: len }, (_, i) => [i, 0])),
+}));
+
+test('standard28 catalog: 28 distinct connected geometries, unique ids, shared by v1/v2', () => {
+  const cat = shapesForRule('v1', 'standard28');
+  assert.equal(cat.length, 28);
+  assert.equal(new Set(cat.map((s) => s.id)).size, 28, 'ids unique');
+  const geos = new Set(cat.map((s) => geoKey(s.offsets)));
+  assert.equal(geos.size, 28, '28 distinct geometries');
+  for (const s of cat) assert.ok(isConnected(s.offsets), `${s.id} must be 4-connected`);
+  // standard28 is a shared catalog: v2 differs only in dealing weight, not shapes.
+  const v2 = new Set(shapesForRule('v2', 'standard28').map((s) => geoKey(s.offsets)));
+  assert.deepEqual([...v2].sort(), [...geos].sort());
+});
+
+test('standard28 catalog: bars are balanced by direction for lengths 2..5 (8 bars)', () => {
+  const cat = shapesForRule('v1', 'standard28');
+  const geos = new Set(cat.map((s) => geoKey(s.offsets)));
+  for (const len of [2, 3, 4, 5]) {
+    const horizontal = Array.from({ length: len }, (_, i) => [0, i]);
+    const vertical = Array.from({ length: len }, (_, i) => [i, 0]);
+    assert.ok(geos.has(geoKey(horizontal)), `horizontal bar ${len} present`);
+    assert.ok(geos.has(geoKey(vertical)), `vertical bar ${len} present`);
+  }
+  const isBar = (offsets) => {
+    const n = norm(offsets);
+    const rows = new Set(n.map((p) => p[0])), cols = new Set(n.map((p) => p[1]));
+    return n.length >= 2 && n.length <= 5 && (rows.size === 1 || cols.size === 1);
+  };
+  assert.equal(cat.filter((s) => isBar(s.offsets)).length, 8, 'exactly 8 bar geometries');
+});
+
+test('standard28 catalog: geometry set is closed under transpose', () => {
+  const cat = shapesForRule('v1', 'standard28');
+  const geos = new Set(cat.map((s) => geoKey(s.offsets)));
+  for (const s of cat) assert.ok(geos.has(geoKey(transpose(s.offsets))), `${s.id} transpose must be in catalog`);
+});
+
+test('standard28 catalog retains every legacy v1 (12) and v2 (17) geometry', () => {
+  const geos = new Set(shapesForRule('v1', 'standard28').map((s) => geoKey(s.offsets)));
+  for (const rule of ['v1', 'v2']) {
+    for (const s of shapesForRule(rule, 'legacy')) {
+      assert.ok(geos.has(geoKey(s.offsets)), `legacy ${rule} ${s.id} geometry retained`);
+    }
+  }
+});
+
+test('createGame classic/daily default to standard28 and stamp the catalog', () => {
+  const classic = createGame('classic', { seedKey: 'c' });
+  const daily = createGame('daily', { challengeDate: '2027-02-01' });
+  assert.equal(classic.catalogVersion, 'standard28');
+  assert.equal(daily.catalogVersion, 'standard28');
+});
+
+test('standard28: all 28 geometries appear on opening deals (fixed seeds, deterministic)', () => {
+  const geos = new Set();
+  for (let n = 0; n < 4000 && geos.size < 28; n += 1) {
+    createGame('classic', { seedKey: `open-${n}` }).tray.forEach((p) => geos.add(geoKey(p.shape.offsets)));
+    createGame('daily', { challengeDate: `seed-open-${n}` }).tray.forEach((p) => geos.add(geoKey(p.shape.offsets)));
+  }
+  assert.equal(geos.size, 28, 'opening deals cover the whole catalog');
+});
+
+test('standard28: refills alone (excluding initial deals) reach all 28 — v1 classic, v2 classic, daily', () => {
+  // A broken refill can hide behind the opening deal, so this never counts the
+  // initial tray. Fixture: an empty board with one last piece; placing it empties
+  // the tray and triggers a refill on an open board where every shape is legal.
+  // Varying the score reseeds each refill (the engine mixes score into the RNG).
+  for (const [mode, ruleVersion] of [['classic', 'v1'], ['classic', 'v2'], ['daily', 'v1']]) {
+    const base = createGame(mode, { ruleVersion, seedKey: `refill-${mode}-${ruleVersion}` });
+    const lastPiece = dot();
+    const geos = new Set();
+    for (let score = 0; score < 6000 && geos.size < 28; score += 7) {
+      const next = placeTurn({ ...base, board: emptyBoard(), tray: [lastPiece], score }, lastPiece, 4, 4);
+      assert.equal(next.linesCleared, 0, 'fixture placement must not clear lines');
+      for (const p of next.game.tray) geos.add(geoKey(p.shape.offsets));
+    }
+    assert.equal(geos.size, 28, `${mode}/${ruleVersion} refills cover the whole catalog`);
+  }
+});
+
+test('(legacy) a pre-standard28 saved daily retries on the legacy catalog', () => {
+  const date = '2027-01-02';
+  const calendar = { [date]: `${date}/3` };
+  // Persisted prior attempt with no catalogVersion => legacy; retry must pin legacy.
+  const prior = { challengeDate: date, seedKey: calendar[date], ruleVersion: 'v1', dailyGoal: true };
+  const retry = retryOptionsFor(prior, date, 'browser-legacy', {}, calendar);
+  assert.equal(retry.catalogVersion, 'legacy', 'retry pins the legacy catalog explicitly');
+  const replay = createGame('daily', retry);
+  const original = createGame('daily', {
+    challengeDate: date, seedKey: calendar[date], ruleVersion: 'v1', catalogVersion: 'legacy', dailyGoal: true,
+  });
+  assert.deepEqual(replay.tray.map((p) => p.shape.id), original.tray.map((p) => p.shape.id), 'same board/deal replays unchanged');
+});
+
+test('(legacy) a saved v2 game with no catalogVersion refills from the 17-shape pool', () => {
+  const legacy17 = new Set(shapesForRule('v2', 'legacy').map((s) => geoKey(s.offsets)));
+  // Simulate an old save: a v2 game object that predates the catalog field.
+  const saved = createGame('classic', { ruleVersion: 'v2', catalogVersion: 'legacy', seedKey: 'old-save' });
+  delete saved.catalogVersion;
+  const dealt = new Set();
+  collectDealt(saved, 40, dealt);
+  for (const geo of dealt) assert.ok(legacy17.has(geo), 'refills stay within the legacy v2 pool');
+});
+
+test('standard28 leaves scoring and retention flags unchanged', () => {
+  // scoreTurn is pure and catalog-independent.
+  assert.equal(scoreTurn(4, 2, 3), 4 * 10 + 2 * 100 + 1 * 50 + 2 * 25);
+  const g = createGame('classic', { seedKey: 'flags' });
+  assert.deepEqual(
+    { score: g.score, combo: g.combo, moves: g.moves, lines: g.lines, goalReached: g.goalReached, over: g.over, leaderboardSubmitted: g.leaderboardSubmitted },
+    { score: 0, combo: 0, moves: 0, lines: 0, goalReached: false, over: false, leaderboardSubmitted: false },
+  );
+});
+
+test('classic v2 never deals a bar and its transpose in one tray — standard28 + legacy, initial deal + refills', () => {
+  const seeds = ['28-review-91', ...Array.from({ length: 40 }, (_, n) => `v2-tray-${n}`)];
+  for (const catalogVersion of ['standard28', 'legacy']) {
+    for (const seedKey of seeds) {
+      const game = createGame('classic', { ruleVersion: 'v2', catalogVersion, seedKey });
+      for (const tray of playTrays(game, 40)) {
+        const geos = new Set(tray.map((p) => geoKey(p.shape.offsets)));
+        assert.equal(new Set(tray.map((p) => p.shape.id)).size, tray.length, 'tray pieces are distinct shapes');
+        for (const { len, h, v } of BAR_DIRECTIONS) {
+          assert.equal(geos.has(h) && geos.has(v), false, `${catalogVersion}/${seedKey}: both directions of bar ${len} in one tray`);
+        }
+      }
+    }
+  }
 });

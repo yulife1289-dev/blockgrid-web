@@ -24,6 +24,7 @@ export function optionsFor(mode, date, id, config, calendar) {
   return {
     challengeDate: mode === 'daily' ? date : null,
     ruleVersion: pool ? 'v2' : 'v1',
+    catalogVersion: 'standard28',
     replayEnabled: mode === 'classic' && (stage === 'replay' ? b : config.VITE_REPLAY_WINNER === 'on'),
     dailyGoal: mode === 'daily' && certified && (stage === 'daily' ? b : config.VITE_DAILY_WINNER === 'on'),
     effectsEnabled: stage === 'effects' ? b : config.VITE_EFFECTS_WINNER === 'on',
@@ -52,6 +53,8 @@ export function retryOptionsFor(prior, date, id, config, calendar) {
     challengeDate: prior.challengeDate ?? null,
     seedKey: prior.seedKey ?? null,
     ruleVersion: prior.ruleVersion || 'v1',
+    // Prior's named catalog sticks; a prior without the field retries as legacy.
+    catalogVersion: prior.catalogVersion || 'legacy',
     dailyGoal,
     effectsEnabled: fresh.effectsEnabled,
     replayEnabled: false,

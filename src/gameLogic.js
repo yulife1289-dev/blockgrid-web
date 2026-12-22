@@ -39,7 +39,27 @@ const V2_GROUPS = {
 
 const SHAPES_V2 = [...SHAPES, ...SHAPES_V2_EXTRA];
 
-export function shapesForRule(ruleVersion = 'v1') {
+// standard28: transpose-closed official catalog. All 17 v2 shapes plus the
+// missing transposes/mirrors so every piece's transpose is also present:
+// 1 dot + 2 squares + 8 bars + 4 short corners + 4 big L/J + 4 T + 4 S/Z + 1 plus.
+const SHAPES_STANDARD28_EXTRA = [
+  { id: 'square3', offsets: [[0, 0], [0, 1], [0, 2], [1, 0], [1, 1], [1, 2], [2, 0], [2, 1], [2, 2]] },
+  { id: 'J', offsets: [[0, 1], [1, 1], [2, 0], [2, 1]] },        // mirror of original long L
+  { id: 'L-rot', offsets: [[0, 0], [0, 1], [0, 2], [1, 2]] },     // transpose of L
+  { id: 'J-rot', offsets: [[0, 2], [1, 0], [1, 1], [1, 2]] },     // transpose of J
+  { id: 'T-up', offsets: [[0, 1], [1, 0], [1, 1], [1, 2]] },
+  { id: 'T-left', offsets: [[0, 1], [1, 0], [1, 1], [2, 1]] },
+  { id: 'T-right', offsets: [[0, 0], [1, 0], [1, 1], [2, 0]] },
+  { id: 'Z', offsets: [[0, 0], [0, 1], [1, 1], [1, 2]] },
+  { id: 'S-rot', offsets: [[0, 1], [1, 0], [1, 1], [2, 0]] },     // transpose of S
+  { id: 'Z-rot', offsets: [[0, 0], [1, 0], [1, 1], [2, 1]] },     // transpose of Z
+  { id: 'plus', offsets: [[0, 1], [1, 0], [1, 1], [1, 2], [2, 1]] },
+];
+
+const SHAPES_STANDARD28 = [...SHAPES_V2, ...SHAPES_STANDARD28_EXTRA];
+
+export function shapesForRule(ruleVersion = 'v1', catalogVersion = 'standard28') {
+  if (catalogVersion === 'standard28') return SHAPES_STANDARD28;
   return ruleVersion === 'v2' ? SHAPES_V2 : SHAPES;
 }
 
@@ -127,8 +147,8 @@ function canPlaceAnywhere(board, piece) {
   return false;
 }
 
-function makeTray(random, board = makeBoard()) {
-  const options = [...SHAPES];
+function makeTray(random, board = makeBoard(), catalog = SHAPES) {
+  const options = [...catalog];
   const tray = [];
   for (let index = 0; index < 3; index += 1) {
     const placeable = options.filter((shape) => canPlaceAnywhere(board, { shape }));
@@ -150,15 +170,17 @@ const copyPiece = (piece) => ({ ...piece });
 
 // v2 deal: 3 distinct selection entries (each group counts once, every other id
 // once), preferring entries that have a legal placement. A chosen group picks
-// equally among its legal directions, falling back to all directions.
-function makeTrayV2(random, board = makeBoard()) {
+// equally among its legal directions, falling back to all directions. The
+// catalog is a parameter so standard28 reuses the same one-entry-per-bar-length
+// grouping; the default keeps legacy v2 RNG-for-RNG identical.
+function makeTrayV2(random, board = makeBoard(), catalog = SHAPES_V2) {
   const grouped = new Set(Object.values(V2_GROUPS).flat());
   const entries = [
     ...Object.keys(V2_GROUPS).map((key) => ({ type: 'group', key })),
-    ...SHAPES_V2.filter((shape) => !grouped.has(shape.id)).map((shape) => ({ type: 'single', id: shape.id })),
+    ...catalog.filter((shape) => !grouped.has(shape.id)).map((shape) => ({ type: 'single', id: shape.id })),
   ];
   const directions = (entry) => (entry.type === 'single' ? [entry.id] : V2_GROUPS[entry.key]);
-  const isLegalEntry = (entry) => directions(entry).some((id) => canPlaceAnywhere(board, { shape: shapeById(id) }));
+  const isLegalEntry = (entry) => directions(entry).some((id) => canPlaceAnywhere(board, { shape: shapeById(id, catalog) }));
   const tray = [];
   let remaining = entries;
   for (let index = 0; index < 3; index += 1) {
@@ -166,7 +188,7 @@ function makeTrayV2(random, board = makeBoard()) {
     const pool = legal.length ? legal : remaining;
     const entry = pool[Math.floor(random() * pool.length)];
     remaining = remaining.filter((candidate) => candidate !== entry);
-    const dirShapes = directions(entry).map((id) => shapeById(id));
+    const dirShapes = directions(entry).map((id) => shapeById(id, catalog));
     const legalDirs = dirShapes.filter((shape) => canPlaceAnywhere(board, { shape }));
     const dirPool = legalDirs.length ? legalDirs : dirShapes;
     const shape = dirPool[Math.floor(random() * dirPool.length)];
@@ -177,6 +199,25 @@ function makeTrayV2(random, board = makeBoard()) {
     });
   }
   return tray;
+}
+
+// Catalog and dealer are chosen independently. Classic v2 always uses the
+// grouped dealer (one selection entry per bar length, fair legal direction
+// pick) regardless of catalog, so a standard28 classic v2 hand can never offer
+// two directions of the same-length bar at once. Everyone else draws uniformly
+// across the active pool. Catalog is standard28 only when explicitly versioned;
+// shapesForRule defaults to standard28, so a saved game missing catalogVersion
+// must be routed down the legacy branch here — and since v2's extra bars are
+// classic-only, a malformed non-classic v2 save still falls back to v1 shapes.
+function dealTray(random, board, { mode, ruleVersion, catalogVersion }) {
+  const isClassicV2 = ruleVersion === 'v2' && mode === 'classic';
+  let catalog;
+  if (catalogVersion === 'standard28') catalog = SHAPES_STANDARD28;
+  else if (isClassicV2) catalog = SHAPES_V2;
+  else catalog = SHAPES;
+  return isClassicV2
+    ? makeTrayV2(random, board, catalog)
+    : makeTray(random, board, catalog);
 }
 
 function initialSeed(mode, { seedKey, challengeDate }) {
@@ -190,15 +231,15 @@ function snapshotRack(board, tray, score, combo) {
 }
 
 export function createGame(mode = 'classic', options = {}) {
-  const { ruleVersion = 'v1', challengeDate = null, dailyGoal = false, seedKey = null } = options;
+  const { ruleVersion = 'v1', challengeDate = null, dailyGoal = false, seedKey = null, catalogVersion = 'standard28' } = options;
   const random = makeRng(initialSeed(mode, { seedKey, challengeDate }));
   const board = makeBoard();
-  const useV2 = ruleVersion === 'v2' && mode === 'classic';
-  const tray = useV2 ? makeTrayV2(random, board) : makeTray(random, board);
+  const tray = dealTray(random, board, { mode, ruleVersion, catalogVersion });
   const game = {
     mode,
     gameId: makeGameId(),
     ruleVersion,
+    catalogVersion,
     challengeDate,
     seedKey,
     experiment: options.experiment,
@@ -267,8 +308,7 @@ export function placeTurn(game, piece, row, col) {
   let lastRack = game.lastRack;
   if (!isPractice && tray.length === 0) {
     const random = makeRng((game.score + score + board.reduce((total, value) => total + value + 1, 0) * 997) >>> 0);
-    const useV2 = game.ruleVersion === 'v2' && game.mode === 'classic';
-    nextTray = useV2 ? makeTrayV2(random, board) : makeTray(random, board);
+    nextTray = dealTray(random, board, { mode: game.mode, ruleVersion: game.ruleVersion, catalogVersion: game.catalogVersion });
     if (game.mode === 'classic') lastRack = snapshotRack(board, nextTray, score, combo);
   }
 
@@ -335,6 +375,7 @@ export function createPracticeGame(parent) {
     experiment: parent.experiment,
     gameId: 'practice-' + parent.gameId,
     ruleVersion: parent.ruleVersion,
+    catalogVersion: parent.catalogVersion,
     board,
     tray,
     score: rack.score ?? 0,
