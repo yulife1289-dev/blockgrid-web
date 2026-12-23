@@ -57,8 +57,15 @@ const SHAPES_STANDARD28_EXTRA = [
 ];
 
 const SHAPES_STANDARD28 = [...SHAPES_V2, ...SHAPES_STANDARD28_EXTRA];
+// standard27: the shipped default — standard28 with the plus removed, same order.
+// standard28 is kept verbatim for already-started saves and deterministic daily
+// retries that must replay their original deal.
+const SHAPES_STANDARD27 = SHAPES_STANDARD28.filter((shape) => shape.id !== 'plus');
 
-export function shapesForRule(ruleVersion = 'v1', catalogVersion = 'standard28') {
+export const DEFAULT_CATALOG_VERSION = 'standard27';
+
+export function shapesForRule(ruleVersion = 'v1', catalogVersion = DEFAULT_CATALOG_VERSION) {
+  if (catalogVersion === 'standard27') return SHAPES_STANDARD27;
   if (catalogVersion === 'standard28') return SHAPES_STANDARD28;
   return ruleVersion === 'v2' ? SHAPES_V2 : SHAPES;
 }
@@ -203,18 +210,15 @@ function makeTrayV2(random, board = makeBoard(), catalog = SHAPES_V2) {
 
 // Catalog and dealer are chosen independently. Classic v2 always uses the
 // grouped dealer (one selection entry per bar length, fair legal direction
-// pick) regardless of catalog, so a standard28 classic v2 hand can never offer
+// pick) regardless of catalog, so a standard classic v2 hand can never offer
 // two directions of the same-length bar at once. Everyone else draws uniformly
-// across the active pool. Catalog is standard28 only when explicitly versioned;
-// shapesForRule defaults to standard28, so a saved game missing catalogVersion
-// must be routed down the legacy branch here — and since v2's extra bars are
-// classic-only, a malformed non-classic v2 save still falls back to v1 shapes.
+// across the active pool. A save missing catalogVersion predates the field, so
+// it must route to the legacy pool rather than inherit the new default — and
+// since the effective rule is v2 only for classic, a malformed non-classic v2
+// save still falls back to v1 shapes.
 function dealTray(random, board, { mode, ruleVersion, catalogVersion }) {
   const isClassicV2 = ruleVersion === 'v2' && mode === 'classic';
-  let catalog;
-  if (catalogVersion === 'standard28') catalog = SHAPES_STANDARD28;
-  else if (isClassicV2) catalog = SHAPES_V2;
-  else catalog = SHAPES;
+  const catalog = shapesForRule(isClassicV2 ? 'v2' : 'v1', catalogVersion || 'legacy');
   return isClassicV2
     ? makeTrayV2(random, board, catalog)
     : makeTray(random, board, catalog);
@@ -231,7 +235,7 @@ function snapshotRack(board, tray, score, combo) {
 }
 
 export function createGame(mode = 'classic', options = {}) {
-  const { ruleVersion = 'v1', challengeDate = null, dailyGoal = false, seedKey = null, catalogVersion = 'standard28' } = options;
+  const { ruleVersion = 'v1', challengeDate = null, dailyGoal = false, seedKey = null, catalogVersion = DEFAULT_CATALOG_VERSION } = options;
   const random = makeRng(initialSeed(mode, { seedKey, challengeDate }));
   const board = makeBoard();
   const tray = dealTray(random, board, { mode, ruleVersion, catalogVersion });

@@ -1,4 +1,4 @@
-import { todayKey } from './gameLogic.js';
+import { todayKey, DEFAULT_CATALOG_VERSION } from './gameLogic.js';
 import { browserId } from './telemetry.js';
 
 const env = import.meta.env || {};
@@ -24,7 +24,7 @@ export function optionsFor(mode, date, id, config, calendar) {
   return {
     challengeDate: mode === 'daily' ? date : null,
     ruleVersion: pool ? 'v2' : 'v1',
-    catalogVersion: 'standard28',
+    catalogVersion: DEFAULT_CATALOG_VERSION,
     replayEnabled: mode === 'classic' && (stage === 'replay' ? b : config.VITE_REPLAY_WINNER === 'on'),
     dailyGoal: mode === 'daily' && certified && (stage === 'daily' ? b : config.VITE_DAILY_WINNER === 'on'),
     effectsEnabled: stage === 'effects' ? b : config.VITE_EFFECTS_WINNER === 'on',

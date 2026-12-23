@@ -12,7 +12,7 @@ import {
   createPracticeGame,
   shapesForRule,
 } from './gameLogic.js';
-import { retryOptionsFor } from './rollout.js';
+import { optionsFor, retryOptionsFor } from './rollout.js';
 
 const dot = (id = 'dot-x') => ({ id, shape: SHAPES[0], color: 'coral' });
 const emptyBoard = () => Array.from({ length: BOARD_SIZE * BOARD_SIZE }, () => EMPTY);
@@ -266,21 +266,27 @@ const BAR_DIRECTIONS = [2, 3, 4, 5].map((len) => ({
   h: geoKey(Array.from({ length: len }, (_, i) => [0, i])),
   v: geoKey(Array.from({ length: len }, (_, i) => [i, 0])),
 }));
+const PLUS_GEO = geoKey([[0, 1], [1, 0], [1, 1], [1, 2], [2, 1]]);
+const STANDARD_DEALERS = [['classic', 'v1'], ['classic', 'v2'], ['daily', 'v1']];
 
-test('standard28 catalog: 28 distinct connected geometries, unique ids, shared by v1/v2', () => {
-  const cat = shapesForRule('v1', 'standard28');
-  assert.equal(cat.length, 28);
-  assert.equal(new Set(cat.map((s) => s.id)).size, 28, 'ids unique');
+test('standard27 catalog: 27 distinct connected geometries, unique ids, plus excluded, shared by v1/v2', () => {
+  const cat = shapesForRule('v1', 'standard27');
+  assert.equal(cat.length, 27);
+  assert.equal(new Set(cat.map((s) => s.id)).size, 27, 'ids unique');
+  assert.equal(cat.some((s) => s.id === 'plus'), false, 'no plus id');
   const geos = new Set(cat.map((s) => geoKey(s.offsets)));
-  assert.equal(geos.size, 28, '28 distinct geometries');
+  assert.equal(geos.size, 27, '27 distinct geometries');
+  assert.equal(geos.has(PLUS_GEO), false, 'plus geometry excluded');
   for (const s of cat) assert.ok(isConnected(s.offsets), `${s.id} must be 4-connected`);
-  // standard28 is a shared catalog: v2 differs only in dealing weight, not shapes.
-  const v2 = new Set(shapesForRule('v2', 'standard28').map((s) => geoKey(s.offsets)));
+  // standard27 is a shared catalog: v2 differs only in dealing weight, not shapes.
+  const v2 = new Set(shapesForRule('v2', 'standard27').map((s) => geoKey(s.offsets)));
   assert.deepEqual([...v2].sort(), [...geos].sort());
+  // standard27 is the shipped default (shapesForRule with no catalog argument).
+  assert.deepEqual(shapesForRule('v1').map((s) => s.id), cat.map((s) => s.id));
 });
 
-test('standard28 catalog: bars are balanced by direction for lengths 2..5 (8 bars)', () => {
-  const cat = shapesForRule('v1', 'standard28');
+test('standard27 catalog: bars are balanced by direction for lengths 2..5 (8 bars)', () => {
+  const cat = shapesForRule('v1', 'standard27');
   const geos = new Set(cat.map((s) => geoKey(s.offsets)));
   for (const len of [2, 3, 4, 5]) {
     const horizontal = Array.from({ length: len }, (_, i) => [0, i]);
@@ -296,14 +302,26 @@ test('standard28 catalog: bars are balanced by direction for lengths 2..5 (8 bar
   assert.equal(cat.filter((s) => isBar(s.offsets)).length, 8, 'exactly 8 bar geometries');
 });
 
-test('standard28 catalog: geometry set is closed under transpose', () => {
-  const cat = shapesForRule('v1', 'standard28');
+test('standard27 catalog: 10 wide, 10 tall, 7 square-bounded geometries', () => {
+  const cat = shapesForRule('v1', 'standard27');
+  const orient = (offsets) => {
+    const n = norm(offsets);
+    const rows = Math.max(...n.map((p) => p[0])) + 1;
+    const cols = Math.max(...n.map((p) => p[1])) + 1;
+    return cols > rows ? 'wide' : rows > cols ? 'tall' : 'equal';
+  };
+  const counts = cat.reduce((acc, s) => ({ ...acc, [orient(s.offsets)]: (acc[orient(s.offsets)] || 0) + 1 }), {});
+  assert.deepEqual(counts, { wide: 10, tall: 10, equal: 7 });
+});
+
+test('standard27 catalog: geometry set is closed under transpose', () => {
+  const cat = shapesForRule('v1', 'standard27');
   const geos = new Set(cat.map((s) => geoKey(s.offsets)));
   for (const s of cat) assert.ok(geos.has(geoKey(transpose(s.offsets))), `${s.id} transpose must be in catalog`);
 });
 
-test('standard28 catalog retains every legacy v1 (12) and v2 (17) geometry', () => {
-  const geos = new Set(shapesForRule('v1', 'standard28').map((s) => geoKey(s.offsets)));
+test('standard27 catalog retains every legacy v1 (12) and v2 (17) geometry', () => {
+  const geos = new Set(shapesForRule('v1', 'standard27').map((s) => geoKey(s.offsets)));
   for (const rule of ['v1', 'v2']) {
     for (const s of shapesForRule(rule, 'legacy')) {
       assert.ok(geos.has(geoKey(s.offsets)), `legacy ${rule} ${s.id} geometry retained`);
@@ -311,37 +329,56 @@ test('standard28 catalog retains every legacy v1 (12) and v2 (17) geometry', () 
   }
 });
 
-test('createGame classic/daily default to standard28 and stamp the catalog', () => {
+test('standard28 remains the verbatim 28-shape pool with the plus for started saves', () => {
+  const cat = shapesForRule('v1', 'standard28');
+  assert.equal(cat.length, 28);
+  assert.equal(cat.some((s) => s.id === 'plus'), true, 'plus retained');
+  const geos = new Set(cat.map((s) => geoKey(s.offsets)));
+  assert.equal(geos.size, 28);
+  assert.equal(geos.has(PLUS_GEO), true, 'plus geometry present');
+  // standard27 is exactly standard28 minus the plus, same order.
+  assert.deepEqual(cat.filter((s) => s.id !== 'plus').map((s) => s.id), shapesForRule('v1', 'standard27').map((s) => s.id));
+});
+
+test('createGame classic/daily default to standard27 and stamp the catalog', () => {
   const classic = createGame('classic', { seedKey: 'c' });
   const daily = createGame('daily', { challengeDate: '2027-02-01' });
-  assert.equal(classic.catalogVersion, 'standard28');
-  assert.equal(daily.catalogVersion, 'standard28');
+  assert.equal(classic.catalogVersion, 'standard27');
+  assert.equal(daily.catalogVersion, 'standard27');
 });
 
-test('standard28: all 28 geometries appear on opening deals (fixed seeds, deterministic)', () => {
-  const geos = new Set();
-  for (let n = 0; n < 4000 && geos.size < 28; n += 1) {
-    createGame('classic', { seedKey: `open-${n}` }).tray.forEach((p) => geos.add(geoKey(p.shape.offsets)));
-    createGame('daily', { challengeDate: `seed-open-${n}` }).tray.forEach((p) => geos.add(geoKey(p.shape.offsets)));
+test('standard27: all 27 geometries appear on opening deals (fixed seeds, deterministic)', () => {
+  const expected = new Set(shapesForRule('v1', 'standard27').map((s) => geoKey(s.offsets)));
+  for (const [mode, ruleVersion] of STANDARD_DEALERS) {
+    const config = ruleVersion === 'v2' ? { VITE_POOL_WINNER: 'v2' } : {};
+    const options = optionsFor(mode, '2027-02-01', 'test-browser', config, {});
+    assert.equal(options.catalogVersion, 'standard27');
+    assert.equal(options.ruleVersion, ruleVersion);
+    const geos = new Set();
+    for (let n = 0; n < 1024; n += 1) {
+      const { tray } = createGame(mode, { ...options, seedKey: `no-plus-${n}` });
+      for (const piece of tray) geos.add(geoKey(piece.shape.offsets));
+    }
+    assert.deepEqual(geos, expected, `${mode}/${ruleVersion} opens with exactly the new catalog`);
   }
-  assert.equal(geos.size, 28, 'opening deals cover the whole catalog');
 });
 
-test('standard28: refills alone (excluding initial deals) reach all 28 — v1 classic, v2 classic, daily', () => {
+test('standard27: refills alone (excluding initial deals) reach all 27 — v1 classic, v2 classic, daily', () => {
   // A broken refill can hide behind the opening deal, so this never counts the
   // initial tray. Fixture: an empty board with one last piece; placing it empties
   // the tray and triggers a refill on an open board where every shape is legal.
   // Varying the score reseeds each refill (the engine mixes score into the RNG).
-  for (const [mode, ruleVersion] of [['classic', 'v1'], ['classic', 'v2'], ['daily', 'v1']]) {
+  const expected = new Set(shapesForRule('v1', 'standard27').map((s) => geoKey(s.offsets)));
+  for (const [mode, ruleVersion] of STANDARD_DEALERS) {
     const base = createGame(mode, { ruleVersion, seedKey: `refill-${mode}-${ruleVersion}` });
     const lastPiece = dot();
     const geos = new Set();
-    for (let score = 0; score < 6000 && geos.size < 28; score += 7) {
+    for (let score = 0; score < 6000; score += 7) {
       const next = placeTurn({ ...base, board: emptyBoard(), tray: [lastPiece], score }, lastPiece, 4, 4);
       assert.equal(next.linesCleared, 0, 'fixture placement must not clear lines');
       for (const p of next.game.tray) geos.add(geoKey(p.shape.offsets));
     }
-    assert.equal(geos.size, 28, `${mode}/${ruleVersion} refills cover the whole catalog`);
+    assert.deepEqual(geos, expected, `${mode}/${ruleVersion} refills with exactly the new catalog`);
   }
 });
 
@@ -359,6 +396,19 @@ test('(legacy) a pre-standard28 saved daily retries on the legacy catalog', () =
   assert.deepEqual(replay.tray.map((p) => p.shape.id), original.tray.map((p) => p.shape.id), 'same board/deal replays unchanged');
 });
 
+test('a started standard28 daily retries on standard28, replaying its original deal', () => {
+  const date = '2027-01-03';
+  const calendar = { [date]: `${date}/5` };
+  const prior = { challengeDate: date, seedKey: calendar[date], ruleVersion: 'v1', catalogVersion: 'standard28', dailyGoal: true };
+  const retry = retryOptionsFor(prior, date, 'browser-28', {}, calendar);
+  assert.equal(retry.catalogVersion, 'standard28', 'retry pins the prior standard28 catalog');
+  const replay = createGame('daily', retry);
+  const original = createGame('daily', {
+    challengeDate: date, seedKey: calendar[date], ruleVersion: 'v1', catalogVersion: 'standard28', dailyGoal: true,
+  });
+  assert.deepEqual(replay.tray.map((p) => p.shape.id), original.tray.map((p) => p.shape.id), 'same board/deal replays unchanged');
+});
+
 test('(legacy) a saved v2 game with no catalogVersion refills from the 17-shape pool', () => {
   const legacy17 = new Set(shapesForRule('v2', 'legacy').map((s) => geoKey(s.offsets)));
   // Simulate an old save: a v2 game object that predates the catalog field.
@@ -369,7 +419,7 @@ test('(legacy) a saved v2 game with no catalogVersion refills from the 17-shape 
   for (const geo of dealt) assert.ok(legacy17.has(geo), 'refills stay within the legacy v2 pool');
 });
 
-test('standard28 leaves scoring and retention flags unchanged', () => {
+test('standard27 leaves scoring and retention flags unchanged', () => {
   // scoreTurn is pure and catalog-independent.
   assert.equal(scoreTurn(4, 2, 3), 4 * 10 + 2 * 100 + 1 * 50 + 2 * 25);
   const g = createGame('classic', { seedKey: 'flags' });
@@ -379,9 +429,9 @@ test('standard28 leaves scoring and retention flags unchanged', () => {
   );
 });
 
-test('classic v2 never deals a bar and its transpose in one tray — standard28 + legacy, initial deal + refills', () => {
+test('classic v2 never deals a bar and its transpose in one tray — standard27/28 + legacy, initial deal + refills', () => {
   const seeds = ['28-review-91', ...Array.from({ length: 40 }, (_, n) => `v2-tray-${n}`)];
-  for (const catalogVersion of ['standard28', 'legacy']) {
+  for (const catalogVersion of ['standard27', 'standard28', 'legacy']) {
     for (const seedKey of seeds) {
       const game = createGame('classic', { ruleVersion: 'v2', catalogVersion, seedKey });
       for (const tray of playTrays(game, 40)) {
