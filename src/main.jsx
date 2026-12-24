@@ -11,6 +11,7 @@ import { ClearEffectOverlay, useClearEffects } from './ClearEffects.jsx';
 // authored for screen readers), not the renderer's visual label.
 import { feedbackText } from './clearEffectsCore.js';
 import { AllClearDemo, EffectsPreview } from './EffectsPreview.jsx';
+import { FallingPreview } from './FallingPreview.jsx';
 import {
   Board, ClassicEndModal, DailyEndModal, Icon, LeaderboardModal, Modal, PieceShape, PieceTray, ReplayPractice, dailyRefreshText,
 } from './RetentionViews.jsx';
@@ -935,5 +936,11 @@ function App() {
   );
 }
 
-const preview = new URLSearchParams(window.location.search).get('preview') === 'effects';
-createRoot(document.getElementById('root')).render(preview ? <EffectsPreview /> : <App />);
+const preview = new URLSearchParams(window.location.search).get('preview');
+const root = createRoot(document.getElementById('root'));
+// Isolated opt-in previews mount directly at the root; neither boots the app.
+root.render(
+  preview === 'falling' ? <FallingPreview />
+    : preview === 'effects' ? <EffectsPreview />
+    : <App />,
+);

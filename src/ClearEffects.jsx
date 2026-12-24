@@ -162,6 +162,16 @@ export function useClearEffects({ soundOn, hapticsOn } = {}) {
   const audioRef = useRef(null);
   const hapticsActiveRef = useRef(false);
 
+  // Timed clears can happen outside a gesture. A start or resume click can
+  // unlock the existing feedback context without making a sound.
+  const unlockSound = useCallback(() => {
+    if (!soundOn) return;
+    const ctx = ensureCtx(audioRef)?.ctx;
+    if (ctx?.state === 'suspended') {
+      try { ctx.resume().catch(() => {}); } catch { /* unavailable audio output */ }
+    }
+  }, [soundOn]);
+
   // Stop transient graphics, timers, in-flight audio and vibration.
   const cancel = useCallback(() => {
     timersRef.current.splice(0).forEach(clearTimeout);
@@ -197,7 +207,7 @@ export function useClearEffects({ soundOn, hapticsOn } = {}) {
     };
   }, [cancel]);
 
-  return { effect, play, cancel };
+  return { effect, play, cancel, unlockSound };
 }
 
 // --- overlay ------------------------------------------------------------------
