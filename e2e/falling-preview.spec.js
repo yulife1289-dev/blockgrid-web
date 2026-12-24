@@ -46,7 +46,7 @@ const cellsIn = (page, state) => page.getByTestId('falling-board').locator(`[dat
 const coords = (page, state) => cellsIn(page, state).evaluateAll((cells) => cells.map(cell => [Number(cell.dataset.row), Number(cell.dataset.col)]));
 const snapshot = (page) => page.evaluate((key) => JSON.parse(localStorage.getItem(key)), FALLING_KEY);
 
-test('keyboard and touch controls move, rotate, preview and lock an original BlockGrid piece', async ({ page }, { project }) => {
+test('the direction pad and A/B controls move, rotate and lock through keyboard or touch', async ({ page }, { project }) => {
   const game = opening('line3');
   await seedStorage(page, { [FALLING_KEY]: storedGame(game) });
   await page.goto(PREVIEW);
@@ -55,6 +55,21 @@ test('keyboard and touch controls move, rotate, preview and lock an original Blo
   await expect(page.getByTestId('falling-next')).toBeVisible();
   await expect(cellsIn(page, 'ghost')).toHaveCount(3);
   await activate(button(page, '繼續遊戲'), project.name);
+  await expect(button(page, '左移')).toHaveText('←');
+  await expect(button(page, '加速下降')).toHaveText('↓');
+  await expect(button(page, '右移')).toHaveText('→');
+  await expect(button(page, '旋轉').getByText('A', { exact: true })).toBeVisible();
+  await expect(button(page, '快速落下').getByText('B', { exact: true })).toBeVisible();
+
+  const settings = page.locator('.fp-head summary');
+  await expect(page.getByRole('switch', { name: '音效' })).toBeHidden();
+  if (project.name === 'touch') await settings.tap();
+  else await settings.press('Space');
+  await expect(page.getByRole('switch', { name: '音效' })).toBeVisible();
+  await expect(page.getByTestId('falling-score')).toHaveText('0');
+  await activate(settings, project.name);
+  await expect(page.getByRole('switch', { name: '音效' })).toBeHidden();
+
   const active = cellsIn(page, 'active');
   const firstColumn = async () => (await coords(page, 'active'))[0]?.[1];
   await expect(active).toHaveCount(3);
@@ -69,7 +84,15 @@ test('keyboard and touch controls move, rotate, preview and lock an original Blo
   const rowBeforeSoftDrop = rotated[0][0];
   await command(page, project.name, 'ArrowDown', '加速下降');
   await expect.poll(async () => (await coords(page, 'active'))[0][0]).toBeGreaterThan(rowBeforeSoftDrop);
-  await command(page, project.name, 'Space', '快速落下');
+  if (project.name === 'keyboard') {
+    await board.press('Control+a');
+    await board.press('Meta+b');
+    expect((await coords(page, 'active')).map(([, col]) => col)).toEqual([2, 2, 2]);
+    await expect(cellsIn(page, 'settled')).toHaveCount(0);
+  }
+  await command(page, project.name, 'a', '旋轉');
+  expect((await coords(page, 'active')).map(([, col]) => col)).toEqual([2, 3, 4]);
+  await command(page, project.name, 'b', '快速落下');
   await expect(cellsIn(page, 'settled')).toHaveCount(3);
   await expect(page.getByTestId('falling-score')).toContainText(/\b5\b/);
   await expect.poll(async () => (await snapshot(page)).game.lockCount).toBe(1);
@@ -157,8 +180,9 @@ test('a corrupt checkpoint can be replaced without breaking the compact mobile c
   await seedStorage(page, { [FALLING_KEY]: { version: 1, game: { board: [null] } } });
   await page.goto(PREVIEW);
   await activate(button(page, '開始遊戲'), project.name);
-  for (const name of ['左移', '右移', '旋轉', '加速下降', '快速落下', '暫停']) {
-    const box = await button(page, name).boundingBox();
+  const controls = ['左移', '右移', '旋轉', '加速下降', '快速落下', '暫停'].map(name => button(page, name));
+  for (const control of [...controls, page.locator('.fp-head summary')]) {
+    const box = await control.boundingBox();
     expect(box?.width).toBeGreaterThanOrEqual(44);
     expect(box?.height).toBeGreaterThanOrEqual(44);
     if (project.name === 'touch') expect(box.y + box.height).toBeLessThanOrEqual(568);

@@ -24,7 +24,8 @@ const FLASH_MS = 600;
 
 const KEYMAP = {
   ArrowLeft: 'left', ArrowRight: 'right', ArrowDown: 'softDrop',
-  ArrowUp: 'rotate', x: 'rotate', X: 'rotate', ' ': 'hardDrop', Spacebar: 'hardDrop',
+  ArrowUp: 'rotate', x: 'rotate', X: 'rotate', a: 'rotate', A: 'rotate',
+  ' ': 'hardDrop', Spacebar: 'hardDrop', b: 'hardDrop', B: 'hardDrop',
 };
 // Native key-repeat is honoured only for these; rotate / hard drop / pause fire once.
 const REPEATABLE = new Set(['left', 'right', 'softDrop']);
@@ -41,7 +42,8 @@ const UI = {
     left: '左移', right: '右移', rotate: '旋轉', softDrop: '加速下降', hardDrop: '快速落下',
     score: '分數', best: '最佳', lines: '行數', level: '等級', next: '下一個', maxClear: '單次最多消除',
     toNext: (n) => `再 ${n} 行升級`, boardLabel: '落下方塊盤面，使用方向鍵操作',
-    controlsHint: '方向鍵移動與旋轉，空白鍵快速落下，Esc 暫停。',
+    controlsHint: '← → ↓ · A 旋轉 · B 快速落下',
+    settings: '設定',
     pauseTitle: '已暫停', resultTitle: '遊戲結束', newBest: '新紀錄！',
     sound: '音效', haptics: '觸覺', language: '語言', on: '開', off: '關', langZh: '中文', langEn: 'English',
     levelUp: (n) => `升到等級 ${n}`, firstClear: '首次消行！', over: '遊戲結束',
@@ -55,7 +57,8 @@ const UI = {
     left: 'Left', right: 'Right', rotate: 'Rotate', softDrop: 'Soft drop', hardDrop: 'Hard drop',
     score: 'Score', best: 'Best', lines: 'Lines', level: 'Level', next: 'Next', maxClear: 'Best clear',
     toNext: (n) => `${n} to next level`, boardLabel: 'Falling blocks board, use arrow keys',
-    controlsHint: 'Arrows move and rotate, Space hard-drops, Esc pauses.',
+    controlsHint: '← → ↓ · A rotate · B hard drop',
+    settings: 'Settings',
     pauseTitle: 'Paused', resultTitle: 'Game over', newBest: 'New best!',
     sound: 'Sound', haptics: 'Haptics', language: 'Language', on: 'On', off: 'Off', langZh: '中文', langEn: 'English',
     levelUp: (n) => `Level ${n}`, firstClear: 'First clear!', over: 'Game over',
@@ -300,10 +303,11 @@ export function FallingPreview() {
         if (g.status === 'playing' && !e.repeat) { e.preventDefault(); doPause(); }
         return;
       }
+      if (e.ctrlKey || e.metaKey || e.altKey || e.isComposing) return;
       const el = e.target;
       const tag = el?.tagName;
       const onControl = el !== boardRef.current
-        && (el?.isContentEditable || tag === 'BUTTON' || tag === 'A' || tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA');
+        && (el?.isContentEditable || tag === 'BUTTON' || tag === 'A' || tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA' || tag === 'SUMMARY');
       if (onControl) return; // focused control keeps native Space/Enter
       if (g.status !== 'playing') return;
       const action = KEYMAP[e.key];
@@ -358,17 +362,7 @@ export function FallingPreview() {
 
   useEffect(() => () => clearTimeout(flashTimerRef.current), []);
 
-  // --- touch / pointer controls ----------------------------------------------
-  const ctrl = (action, label) => (
-    <button
-      type="button"
-      className={`fp-ctrl${action === 'hardDrop' ? ' fp-ctrl-drop' : ''}`}
-      onClick={() => apply({ type: action })}
-      onKeyDown={(event) => {
-        if (event.repeat && (event.key === 'Enter' || event.key === ' ')) event.preventDefault();
-      }}
-    >{label}</button>
-  );
+  const noRepeat = (e) => { if (e.repeat && (e.key === 'Enter' || e.key === ' ')) e.preventDefault(); };
 
   // --- board geometry ---------------------------------------------------------
   const piece = game.piece;
@@ -418,20 +412,28 @@ export function FallingPreview() {
             <h1>{t.title}</h1>
             <p>{t.subtitle}</p>
           </div>
-          <div className="fp-switches">
-            <fieldset className="fp-lang">
-              <legend className="fp-switch-label">{t.language}</legend>
-              <label className={`fp-radio ${language === 'zh-Hant' ? 'on' : ''}`}>
-                <input type="radio" name="fp-lang" checked={language === 'zh-Hant'} onChange={() => savePreference(langRef, setLanguage, 'zh-Hant')} />
-                {t.langZh}
-              </label>
-              <label className={`fp-radio ${language === 'en' ? 'on' : ''}`}>
-                <input type="radio" name="fp-lang" checked={language === 'en'} onChange={() => savePreference(langRef, setLanguage, 'en')} />
-                {t.langEn}
-              </label>
-            </fieldset>
-            {switchEl(t.sound, soundOn, () => savePreference(soundRef, setSoundOn, !soundOn))}
-            {switchEl(t.haptics, hapticsOn, () => savePreference(hapticsRef, setHapticsOn, !hapticsOn))}
+          <div className="fp-head-controls">
+            <button type="button" className="fp-pause-btn" onClick={doPause} aria-label={t.pause}>
+              <span aria-hidden="true">⏸</span>
+            </button>
+            <details className="fp-settings">
+              <summary className="fp-settings-toggle">{t.settings}</summary>
+              <div className="fp-settings-panel">
+                <fieldset className="fp-lang">
+                  <legend className="fp-switch-label">{t.language}</legend>
+                  <label className={`fp-radio ${language === 'zh-Hant' ? 'on' : ''}`}>
+                    <input type="radio" name="fp-lang" checked={language === 'zh-Hant'} onChange={() => savePreference(langRef, setLanguage, 'zh-Hant')} />
+                    {t.langZh}
+                  </label>
+                  <label className={`fp-radio ${language === 'en' ? 'on' : ''}`}>
+                    <input type="radio" name="fp-lang" checked={language === 'en'} onChange={() => savePreference(langRef, setLanguage, 'en')} />
+                    {t.langEn}
+                  </label>
+                </fieldset>
+                {switchEl(t.sound, soundOn, () => savePreference(soundRef, setSoundOn, !soundOn))}
+                {switchEl(t.haptics, hapticsOn, () => savePreference(hapticsRef, setHapticsOn, !hapticsOn))}
+              </div>
+            </details>
           </div>
         </header>
 
@@ -452,16 +454,30 @@ export function FallingPreview() {
                 </div>}
               </div>
             </div>
-            <p className="fp-hint">{t.controlsHint}</p>
-            <p className="fp-status" role="status" aria-live="polite"><span key={game.lockCount}>{statusText}</span></p>
             <div className="fp-controls">
-              {ctrl('left', t.left)}
-              {ctrl('right', t.right)}
-              {ctrl('rotate', t.rotate)}
-              {ctrl('softDrop', t.softDrop)}
-              {ctrl('hardDrop', t.hardDrop)}
-              <button type="button" className="fp-ctrl fp-ctrl-pause" onClick={doPause}>{t.pause}</button>
+              <div className="fp-directions" role="group" aria-label={`${t.left} ${t.softDrop} ${t.right}`}>
+                {[['left', '←'], ['softDrop', '↓'], ['right', '→']].map(([action, glyph]) => (
+                  <button key={action} type="button" className="fp-dir-btn" aria-label={t[action]}
+                    onClick={() => apply({ type: action })} onKeyDown={noRepeat}>
+                    <span aria-hidden="true">{glyph}</span>
+                  </button>
+                ))}
+              </div>
+              <div className="fp-actions" role="group" aria-label={`${t.rotate} ${t.hardDrop}`}>
+                <button type="button" className="fp-action-a" aria-label={t.rotate} aria-keyshortcuts="A ArrowUp"
+                  onClick={() => apply({ type: 'rotate' })} onKeyDown={noRepeat}>
+                  <span aria-hidden="true" className="fp-action-glyph">A</span>
+                  <span aria-hidden="true" className="fp-action-cap">{t.rotate}</span>
+                </button>
+                <button type="button" className="fp-action-b" aria-label={t.hardDrop} aria-keyshortcuts="B Space"
+                  onClick={() => apply({ type: 'hardDrop' })} onKeyDown={noRepeat}>
+                  <span aria-hidden="true" className="fp-action-glyph">B</span>
+                  <span aria-hidden="true" className="fp-action-cap">{t.hardDrop}</span>
+                </button>
+              </div>
             </div>
+            <p className="fp-kb-hint" aria-hidden="true">{t.controlsHint}</p>
+            <p className="fp-status" role="status" aria-live="polite"><span key={game.lockCount}>{statusText}</span></p>
           </section>
 
           <aside className="fp-rail" aria-label={t.title}>
