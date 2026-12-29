@@ -694,7 +694,7 @@ function GameScreen({
       <div className="game-header">
         <Logo onClick={onHome} />
         {features.layout && (
-          <button type="button" className="ghost-action" onClick={onFalling} style={{ paddingInline: 6, whiteSpace: 'nowrap' }}>
+          <button type="button" className="ghost-action falling-entry" onClick={onFalling}>
             {t('falling')}
           </button>
         )}
@@ -703,7 +703,7 @@ function GameScreen({
         <div className="header-actions">
           <button className="outline-action hide-mobile" onClick={onHowTo}><Icon name="help" />{t('howToPlay')}</button>
           <button className="outline-action hide-mobile" onClick={onOpenLeaderboard}><Icon name="trophy" />{t('leaderboard')}</button>
-          <button className="outline-icon" onClick={onToggleSound} aria-label={t('sound')} aria-pressed={soundOn}><Icon name={soundOn ? 'volume' : 'volumeOff'} /></button>
+          <button className="outline-icon sound-quick" onClick={onToggleSound} aria-label={t('sound')} aria-pressed={soundOn}><Icon name={soundOn ? 'volume' : 'volumeOff'} /></button>
           <button className="outline-action hide-mobile" onClick={onSettings}><Icon name="settings" />{t('settings')}</button>
           <button className="outline-icon show-mobile" onClick={onSettings} aria-label={t('settings')}><Icon name="settings" /></button>
           {features.layout && !game.over && <button className="outline-icon" onClick={onPause} aria-label={t('pause')}><Icon name="pause" /></button>}

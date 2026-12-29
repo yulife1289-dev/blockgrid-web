@@ -207,6 +207,35 @@ test('reading the preview keeps a fresh start and traps focus in the start dialo
   expect(await snapshot(page)).toBeNull();
 });
 
+// The worker is network-first for navigations and only falls back to its versioned
+// shell cache when the network fails. Plant a synthetic shell in this scope's own
+// cache, then prove an online reload stays fresh while an offline reload serves it.
+test('offline navigation serves the version-cached shell while online reloads stay fresh', async ({ page, context }) => {
+  await page.goto(PREVIEW);
+  await page.waitForFunction(() => Boolean(navigator.serviceWorker.controller));
+
+  // Overwrite the cached index.html in the single scoped cache this page owns.
+  const MARKER = '<!doctype html><title>offline-marker</title><body data-offline-marker="1">cached shell</body>';
+  await page.evaluate(async (html) => {
+    const scope = (await navigator.serviceWorker.getRegistration()).scope;
+    const key = (await caches.keys()).find((k) => k.startsWith('blockgrid-shell:' + scope + ':'));
+    const cache = await caches.open(key);
+    await cache.put(scope + 'index.html', new Response(html, { headers: { 'content-type': 'text/html' } }));
+  }, MARKER);
+
+  // Online: network-first returns the real app, not the planted marker.
+  await context.setOffline(false);
+  await page.reload();
+  await expect(page.getByTestId('falling-board')).toBeVisible();
+  expect(await page.evaluate(() => document.body.dataset.offlineMarker)).toBeUndefined();
+
+  // Offline: the fetch fails, so the worker falls back to the version-cached marker.
+  await context.setOffline(true);
+  await page.reload();
+  await expect.poll(() => page.evaluate(() => document.body.dataset.offlineMarker)).toBe('1');
+  await context.setOffline(false);
+});
+
 test('a denied preview storage key still allows a complete input and pause cycle', async ({ page }, { project }) => {
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));

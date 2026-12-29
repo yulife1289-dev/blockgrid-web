@@ -147,6 +147,19 @@ test.describe('falling blocks reachable from the guest homepage', () => {
         && r.top >= 0 && r.bottom <= window.innerHeight && r.left >= 0 && r.right <= window.innerWidth;
     })).toBe(true);
 
+    // No overlap at 320: the logotype's right edge sits left of the entry, and the
+    // entry's right edge sits left of (or at) the header action cluster.
+    const edges = await page.evaluate(() => {
+      const right = (sel) => document.querySelector(sel).getBoundingClientRect().right;
+      const left = (sel) => document.querySelector(sel).getBoundingClientRect().left;
+      return { brandRight: right('.brand-name'), entryLeft: left('.falling-entry'),
+        entryRight: right('.falling-entry'), actionsLeft: left('.header-actions') };
+    });
+    expect(edges.brandRight).toBeLessThan(edges.entryLeft);
+    expect(edges.entryRight).toBeLessThanOrEqual(edges.actionsLeft);
+    await expect(page.getByRole('button', { name: '設定', exact: true })).toBeVisible();
+    await expect(page.getByRole('button', { name: '暫停', exact: true })).toBeVisible();
+
     // Tap it: the active-slot pointer is dropped and we route to falling.
     await falling.tap();
     await expect(page).toHaveURL(/\/blockgrid-web\/\?preview=falling$/);

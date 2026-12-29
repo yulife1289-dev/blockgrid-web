@@ -30,12 +30,18 @@
 }
 .premium .game-page:has(.daily-meter) { --goal:22px }
 .premium .game-header { min-height:48px; gap:var(--space); width:100%; margin:auto }
-.premium .brand { gap:8px }
+/* Logo and action cluster stay rigid; only the falling entry yields space, so the
+   logotype can never be squeezed and overflow-painted under the entry button. */
+.premium .brand { gap:8px; flex:none }
 .premium .brand-mark:not(.large) { grid-template-columns:repeat(2,11px); grid-template-rows:repeat(2,11px); gap:3px }
 .premium .brand-name { font-size:clamp(19px,3.1vw,25px); color:var(--forest-dark) }
+.premium .falling-entry {
+  flex:0 1 auto; min-width:44px; padding:4px 8px; gap:4px; white-space:normal;
+  line-height:1.15; text-align:center; font-size:12px; background:var(--sage); color:var(--forest-dark);
+}
 .premium .mode-tag { background:none; color:var(--muted); letter-spacing:.025em; padding:0 3px; white-space:nowrap; font-size:12px }
 .premium .game-header .player-name,.premium .score-rail,.premium .game-header .hide-mobile { display:none }
-.premium .header-actions { gap:2px }
+.premium .header-actions { gap:2px; flex:none }
 .premium .header-actions .outline-icon { display:inline-flex; background:none; border:none; color:var(--forest-dark) }
 .premium .header-actions .outline-icon:last-child { background:var(--sage); border-radius:50% }
 .premium .game-layout { display:block; margin:var(--space) auto 0 }
@@ -103,9 +109,12 @@
 .premium .home-actions { min-width:0 }
 .premium .home-stats { min-width:0; width:min(100%,330px) }
 .premium .home-stats > div { flex:1; min-width:0 }
+/* The mode tag is redundant with the on-screen board/score, so drop it early to
+   free header room; the quick sound icon goes last (Settings still toggles sound). */
+@media(max-width:540px) { .premium .mode-tag { display:none } }
+@media(max-width:420px) { .premium .header-actions .sound-quick { display:none } }
 @media(max-width:365px) {
   .premium .brand-name { font-size:18px }
-  .premium .mode-tag { display:none }
   .premium .home-screen { width:calc(100% - 24px) }
   .premium .home-intro h1 { font-size:40px }
   .premium .home-sub-actions .ghost-action { font-size:12px; padding:0 5px }
