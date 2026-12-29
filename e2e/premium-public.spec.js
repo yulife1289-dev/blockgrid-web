@@ -111,6 +111,64 @@ test.describe('falling blocks reachable from the guest homepage', () => {
     await page.keyboard.press('Enter');
     await expectFallingMode(page);
   });
+
+  // The base URL auto-resumes a saved active game straight to the gameplay
+  // screen, which had no falling entrance. Verify the in-game header control
+  // reaches falling, returns to the Home mode list (no auto-resume), and leaves
+  // the classic session intact and resumable.
+  test('in-game falling entry clears resume yet keeps the classic session (320 wide)', async ({ page }) => {
+    await forwardPublic(page);
+    await page.goto(PUBLIC);
+
+    // Start a classic game and place one piece so a real active game is saved.
+    await page.getByRole('button', { name: '開始經典模式' }).click();
+    await expect(page.locator('.board')).toBeVisible();
+    await page.locator('.tray-piece').first().click();
+    await page.locator('[data-row="0"][data-col="0"]').click();
+
+    const saved = await page.evaluate(() => {
+      const p = JSON.parse(localStorage.getItem('blockgrid-progress-v2'));
+      return { active: p.active, gameId: p.slots.classic.gameId, score: p.slots.classic.score };
+    });
+    expect(saved.active).toBe('classic');
+    expect(saved.score).toBeGreaterThan(0);
+
+    // Reload the base URL: the saved active game auto-opens the gameplay screen.
+    await page.goto(PUBLIC);
+    await page.setViewportSize({ width: 320, height: 568 }); // narrowest supported board width
+    await expect(page.locator('.board')).toBeVisible();
+
+    // The always-available header control is present and within the viewport.
+    const falling = page.getByRole('button', { name: '落下方塊' });
+    await expect(falling).toBeVisible();
+    expect(await falling.evaluate((el) => {
+      const r = el.getBoundingClientRect();
+      return r.width >= 44 && r.height >= 44
+        && r.top >= 0 && r.bottom <= window.innerHeight && r.left >= 0 && r.right <= window.innerWidth;
+    })).toBe(true);
+
+    // Tap it: the active-slot pointer is dropped and we route to falling.
+    await falling.tap();
+    await expect(page).toHaveURL(/\/blockgrid-web\/\?preview=falling$/);
+    await expectFallingMode(page);
+
+    // Returning lands on the Home mode list, not back inside the game.
+    await page.getByRole('button', { name: '返回首頁' }).click();
+    await expect(page.locator('.home-screen')).toBeVisible();
+    await expect(page.locator('.board')).toHaveCount(0);
+    const resume = page.getByRole('button', { name: /繼續遊戲/ }).first();
+    await expect(resume).toBeVisible();
+
+    // The classic session survived: resume it with the same game id and score.
+    await resume.click();
+    await expect(page.locator('.board')).toBeVisible();
+    const resumed = await page.evaluate(() => {
+      const p = JSON.parse(localStorage.getItem('blockgrid-progress-v2'));
+      return { gameId: p.slots.classic.gameId, score: p.slots.classic.score };
+    });
+    expect(resumed.gameId).toBe(saved.gameId);
+    expect(resumed.score).toBe(saved.score);
+  });
 });
 
 test('the public flag applies only to the official origin and path', async ({ page }) => {

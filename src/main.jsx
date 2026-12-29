@@ -390,7 +390,7 @@ function DailyModal({ t, language, progress, onPlay, onResume, onRetry, onClose 
   );
 }
 
-function HomeScreen({ t, bestScore, streak, progress, dailyDone, onContinue, onNewClassic, onDaily, onHowTo, onSettings, onLeaderboard }) {
+function HomeScreen({ t, bestScore, streak, progress, dailyDone, onContinue, onNewClassic, onDaily, onHowTo, onSettings, onLeaderboard, onFalling }) {
   return (
     <main className="home-screen page-wrap">
       <div className="home-intro">
@@ -411,7 +411,7 @@ function HomeScreen({ t, bestScore, streak, progress, dailyDone, onContinue, onN
           <button key={key} className="secondary-action" onClick={() => onContinue(g)}><Icon name="play" />{t('daily')} · {t('continue')} · {g.score.toLocaleString()} <small>{key === 'legacy' ? t('legacyDaily') : key}</small></button>)}
         <button className="daily-action" onClick={onDaily}><Icon name="calendar" /><span><strong>{dailyDone ? t('dailyDone') : t('daily')}</strong><small>{t('dailyDescription')}</small></span><Icon name="arrow" size={18} /></button>
         {/* Relative same-path navigation preserves /blockgrid-web/ and hands off to the isolated ?preview=falling mode. */}
-        <button className="daily-action" onClick={() => window.location.assign('?preview=falling')}><Icon name="play" /><span><strong>{t('falling')}</strong><small>{t('fallingDesc')}</small></span><Icon name="arrow" size={18} /></button>
+        <button className="daily-action" onClick={onFalling}><Icon name="play" /><span><strong>{t('falling')}</strong><small>{t('fallingDesc')}</small></span><Icon name="arrow" size={18} /></button>
         <div className="home-sub-actions"><button className="ghost-action" onClick={onHowTo}><Icon name="help" />{t('howToPlay')}</button><button className="ghost-action" onClick={onLeaderboard}><Icon name="trophy" />{t('leaderboard')}</button><button className="ghost-action" onClick={onSettings}><Icon name="settings" />{t('settings')}</button></div>
       </div>
       <p className="home-footnote">{t('desktopHint')}</p>
@@ -420,7 +420,7 @@ function HomeScreen({ t, bestScore, streak, progress, dailyDone, onContinue, onN
 }
 
 function GameScreen({
-  t, language, game, playerName, bestScore, onHome, onUpdate, onRestartGame, onPause, onHowTo, onSettings,
+  t, language, game, playerName, bestScore, onHome, onFalling, onUpdate, onRestartGame, onPause, onHowTo, onSettings,
   onOpenLeaderboard, soundOn, hapticsOn, obscured, onToggleSound, leaderboardStatus, onRetryLeaderboard,
   onPractice, autoSubmit, onGuestSubmit, onContinueDaily, onFinishDaily, dailyContinued,
 }) {
@@ -693,6 +693,11 @@ function GameScreen({
     <main className="game-page page-wrap">
       <div className="game-header">
         <Logo onClick={onHome} />
+        {features.layout && (
+          <button type="button" className="ghost-action" onClick={onFalling} style={{ paddingInline: 6, whiteSpace: 'nowrap' }}>
+            {t('falling')}
+          </button>
+        )}
         <span className="mode-tag">{game.mode === 'daily' ? t('daily') : t('classic')}</span>
         <span className="player-name" title={playerName}>{playerName}</span>
         <div className="header-actions">
@@ -966,6 +971,10 @@ function App() {
     home();
   };
   const home = () => { setProgress(setActive(progress, null)); setScreen('home'); setPaused(false); setModal(null); setShowPractice(false); };
+  // Reach the isolated falling mode from anywhere, including the auto-resumed
+  // game screen. home() drops only the active-slot pointer (slot data stays
+  // resumable) and setActive persists synchronously before we navigate away.
+  const openFalling = () => { home(); window.location.assign('?preview=falling'); };
 
   return (
     <div className={features.layout ? 'app-shell premium' : 'app-shell'}>
@@ -983,6 +992,7 @@ function App() {
           onHowTo={() => setModal('how')}
           onSettings={() => setModal('settings')}
           onLeaderboard={() => setModal('leaderboard')}
+          onFalling={openFalling}
         />
       )}
       {screen === 'game' && game && (
@@ -994,6 +1004,7 @@ function App() {
           playerName={playerName}
           bestScore={progress.best[bucketOf(game)] || 0}
           onHome={home}
+          onFalling={openFalling}
           onUpdate={updateGame}
           onRestartGame={restartGame}
           onPause={() => setPaused(true)}
