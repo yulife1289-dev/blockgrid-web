@@ -50,6 +50,8 @@ const COPY = {
     dragHint: '拖曳方塊到棋盤，預示位置後放開。',
     yourTurn: '輪到你了',
     dailyDescription: '每天一個新局面，維持你的連勝。',
+    falling: '落下方塊',
+    fallingDesc: '方塊自動落下，用 A 旋轉、填滿整行即可消除。',
     gameOver: '遊戲結束',
     newBest: '新紀錄！',
     playAgain: '再玩一次',
@@ -143,6 +145,8 @@ const COPY = {
     dragHint: 'Drag a piece to the board, then release on the preview.',
     yourTurn: 'YOUR TURN',
     dailyDescription: 'A fresh board every day. Keep your streak alive.',
+    falling: 'Falling Blocks',
+    fallingDesc: 'Pieces fall on their own — rotate with A and fill a row to clear it.',
     gameOver: 'Game over',
     newBest: 'New best!',
     playAgain: 'Play again',
@@ -406,6 +410,8 @@ function HomeScreen({ t, bestScore, streak, progress, dailyDone, onContinue, onN
         {Object.entries(progress.slots.daily).filter(([,g]) => !g.over).sort(([a],[b]) => b.localeCompare(a)).map(([key,g]) =>
           <button key={key} className="secondary-action" onClick={() => onContinue(g)}><Icon name="play" />{t('daily')} · {t('continue')} · {g.score.toLocaleString()} <small>{key === 'legacy' ? t('legacyDaily') : key}</small></button>)}
         <button className="daily-action" onClick={onDaily}><Icon name="calendar" /><span><strong>{dailyDone ? t('dailyDone') : t('daily')}</strong><small>{t('dailyDescription')}</small></span><Icon name="arrow" size={18} /></button>
+        {/* Relative same-path navigation preserves /blockgrid-web/ and hands off to the isolated ?preview=falling mode. */}
+        <button className="daily-action" onClick={() => window.location.assign('?preview=falling')}><Icon name="play" /><span><strong>{t('falling')}</strong><small>{t('fallingDesc')}</small></span><Icon name="arrow" size={18} /></button>
         <div className="home-sub-actions"><button className="ghost-action" onClick={onHowTo}><Icon name="help" />{t('howToPlay')}</button><button className="ghost-action" onClick={onLeaderboard}><Icon name="trophy" />{t('leaderboard')}</button><button className="ghost-action" onClick={onSettings}><Icon name="settings" />{t('settings')}</button></div>
       </div>
       <p className="home-footnote">{t('desktopHint')}</p>

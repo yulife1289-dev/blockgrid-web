@@ -63,6 +63,56 @@ test('public launch opens for a guest, previews on the 8x8 board, loads the rank
   expect(await page.evaluate(() => localStorage.getItem('blockgrid-telemetry-queue-ux'))).toBeNull();
 });
 
+// Same fake-Pages forwarding + network isolation as above, on a standard phone
+// viewport so touch/scroll assertions are meaningful.
+test.describe('falling blocks reachable from the guest homepage', () => {
+  test.use({ viewport: { width: 390, height: 844 }, hasTouch: true });
+
+  const forwardPublic = async (page) => {
+    await page.route('**/*', route => route.abort());
+    await page.route('https://blockgrid-test.invalid/**', route =>
+      route.fulfill({ status: 200, contentType: 'application/json', body: '[]' }));
+    await page.route('https://yulife1289-dev.github.io/**', async (route) => {
+      const local = route.request().url().replace('https://yulife1289-dev.github.io', LOCAL);
+      await route.fulfill({ response: await route.fetch({ url: local, maxRedirects: 0 }) });
+    });
+  };
+
+  const expectFallingMode = async (page) => {
+    await expect(page.getByTestId('falling-board')).toBeVisible();
+    expect(await page.locator('.fp-cell').count()).toBe(128);
+    await expect(page.getByRole('button', { name: '開始遊戲' })).toBeVisible();
+  };
+
+  test('touch and keyboard both open the isolated falling mode, path preserved', async ({ page }) => {
+    await forwardPublic(page);
+    await page.goto(PUBLIC);
+
+    const falling = page.getByRole('button', { name: '落下方塊' });
+    await expect(falling).toBeVisible();
+    // On a standard phone the new button sits above the fold — no scrolling needed.
+    expect(await falling.evaluate((el) => {
+      const r = el.getBoundingClientRect();
+      return r.top >= 0 && r.bottom <= window.innerHeight;
+    })).toBe(true);
+
+    // Touch activation; the relative nav keeps /blockgrid-web/ and only adds the query.
+    await falling.tap();
+    await expect(page).toHaveURL(/\/blockgrid-web\/\?preview=falling$/);
+    await expectFallingMode(page);
+
+    // Return to a visible Home mode list.
+    await page.getByRole('button', { name: '返回首頁' }).click();
+    await expect(page.getByRole('button', { name: '開始經典模式' })).toBeVisible();
+
+    // Keyboard activation of the same button.
+    const fallingAgain = page.getByRole('button', { name: '落下方塊' });
+    await fallingAgain.focus();
+    await page.keyboard.press('Enter');
+    await expectFallingMode(page);
+  });
+});
+
 test('the public flag applies only to the official origin and path', async ({ page }) => {
   await page.context().route('**/*', route => route.abort());
   const urls = [
