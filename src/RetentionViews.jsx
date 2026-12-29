@@ -1,6 +1,8 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { BOARD_SIZE, COLORS, canPlace, cellsFor, createPracticeGame, placeTurn, solveRack } from './gameLogic.js';
 import { fetchLeaderboard, isLeaderboardConfigured } from './leaderboard.js';
+import { usePlacement } from './usePlacement.js';
+import { features } from './premium.js';
 import { trackEvent } from './telemetry.js';
 
 // Shared UI primitives live here so the dependency runs one way (main.jsx -> RetentionViews).
@@ -41,16 +43,16 @@ export function PieceShape({ piece, small = false }) {
   );
 }
 
-export function Board({ game, selectedPiece, previewOrigin, onHover, onPlace, flashCells, invalid, boardRef, isDragging, overlay, targetCells, targetOrigin, language = 'zh-Hant' }) {
+export function Board({ game, selectedPiece, previewOrigin, onHover, onPlace, flashCells, invalid, boardRef, isDragging, overlay, prediction, landed, state, targetCells, targetOrigin, language = 'zh-Hant' }) {
   const [active, setActive] = useState([0, 0]); // roving tabindex: only this cell is tabbable
   const preview = useMemo(() => {
     if (!selectedPiece || !previewOrigin) return { state: null, cells: new Set() };
-    const valid = canPlace(game.board, selectedPiece, previewOrigin[0], previewOrigin[1]);
-    const cells = new Set(cellsFor(selectedPiece, previewOrigin[0], previewOrigin[1])
+    const valid = prediction?.valid ?? canPlace(game.board, selectedPiece, previewOrigin[0], previewOrigin[1]);
+    const cells = new Set((prediction?.placementCells ?? cellsFor(selectedPiece, previewOrigin[0], previewOrigin[1]))
       .filter(([row, col]) => row >= 0 && row < BOARD_SIZE && col >= 0 && col < BOARD_SIZE)
       .map(([row, col]) => `${row}-${col}`));
     return { state: valid ? 'valid' : 'invalid', cells };
-  }, [game.board, previewOrigin, selectedPiece]);
+  }, [game.board, previewOrigin, selectedPiece, prediction]);
 
   const moveFocus = (event) => {
     const deltas = { ArrowUp: [-1, 0], ArrowDown: [1, 0], ArrowLeft: [0, -1], ArrowRight: [0, 1] };
@@ -65,7 +67,7 @@ export function Board({ game, selectedPiece, previewOrigin, onHover, onPlace, fl
   };
 
   return (
-    <div className={`board-shell ${invalid ? 'board-shake' : ''} ${isDragging ? 'board-active' : ''}`}>
+    <div data-input={state} onMouseLeave={state ? () => onHover(null) : undefined} className={`board-shell ${prediction?.isPerfectClear ? "perfect-target" : ""} ${invalid ? 'board-shake' : ''} ${isDragging ? 'board-active' : ''}`}>
       <div ref={boardRef} className="board" role="grid" aria-label={language === 'en' ? 'Game board' : '遊戲棋盤'} onKeyDown={moveFocus}>
         {game.board.map((value, index) => {
           const row = Math.floor(index / BOARD_SIZE);
@@ -73,6 +75,10 @@ export function Board({ game, selectedPiece, previewOrigin, onHover, onPlace, fl
           const key = `${row}-${col}`;
           const isPreview = preview.cells.has(key);
           const isFlash = flashCells.has(key);
+          const horizontal = prediction?.completedRows.includes(row);
+          const vertical = prediction?.completedColumns.includes(col);
+          const line = horizontal && vertical ? 'clear-target cross-target' : horizontal || vertical ? 'clear-target' : '';
+          const contact = landed?.some(([r,c]) => row === r && col === c);
           const targetStart = row === targetOrigin?.[0] && col === targetOrigin?.[1];
           const cellLabel = language === 'en'
             ? `Row ${row + 1}, column ${col + 1}, ${value >= 0 ? 'occupied' : 'empty'}`
@@ -84,7 +90,8 @@ export function Board({ game, selectedPiece, previewOrigin, onHover, onPlace, fl
               data-board-cell
               data-row={row}
               data-col={col}
-              className={`board-cell ${value >= 0 ? `filled ${COLORS[value]}` : ''} ${isPreview ? `preview preview-${preview.state}${value >= 0 ? ' preview-occupied' : ''}` : ''} ${isFlash ? 'clear-flash' : ''}`}
+              style={isPreview && prediction?.valid ? {"--tint":"var(--" + (selectedPiece.color === "forest" && features.layout ? "pine" : selectedPiece.color) + ")"} : undefined}
+              className={`board-cell ${line} ${contact ? "landed" : ""} ${value >= 0 ? `filled ${COLORS[value]}` : ''} ${isPreview ? `preview preview-${preview.state}${value >= 0 ? ' preview-occupied' : ''}` : ''} ${isFlash ? 'clear-flash' : ''}`}
               key={key}
               role="gridcell"
               tabIndex={row === active[0] && col === active[1] ? 0 : -1}
@@ -101,16 +108,18 @@ export function Board({ game, selectedPiece, previewOrigin, onHover, onPlace, fl
   );
 }
 
-export function PieceTray({ tray, selectedPieceId, draggingPieceId, onSelect, onDragStart, language = 'zh-Hant' }) {
+export function PieceTray({ tray, selectedPieceId, draggingPieceId, onSelect, onDragStart, handlers, phase, language = 'zh-Hant' }) {
   return (
-    <div className="tray" aria-label={language === 'en' ? 'Available pieces' : '可用方塊'}>
+    <div className="tray" data-phase={phase} aria-label={language === 'en' ? 'Available pieces' : '可用方塊'}>
       {tray.map((piece) => {
         const selected = selectedPieceId === piece.id;
         return (
           <button
             key={piece.id}
             className={`tray-piece ${selected ? 'selected' : ''} ${draggingPieceId === piece.id ? 'dragging' : ''}`}
-            onClick={() => onSelect(piece)}
+            {...handlers}
+            style={handlers && /-[012]-\d+$/.test(piece.id) ? {gridColumn:1+Number(piece.id.split('-').at(-2))} : undefined}
+            onClick={(event) => onSelect(piece,event)}
             onPointerDown={(event) => {
               if (event.pointerType === 'mouse' && event.button !== 0) return;
               event.preventDefault();
@@ -126,6 +135,38 @@ export function PieceTray({ tray, selectedPieceId, draggingPieceId, onSelect, on
       })}
     </div>
   );
+}
+
+function predictionText(p, language, practice) {
+  if (!p) return '';
+  const en = language === 'en';
+  if (!p.valid) return en ? 'Cannot place here' : '這裡放不下';
+  const parts = practice ? [] : ['+' + p.expectedPoints.toLocaleString()];
+  if (p.isPerfectClear) parts.push(en ? 'Perfect clear' : '全消');
+  if (p.isCrossClear) parts.push(en ? 'Cross clear' : '交叉消除');
+  else if (p.linesCleared === 2) parts.push(en ? 'Double clear' : '雙線消除');
+  else if (p.linesCleared) parts.push(en ? p.linesCleared + (p.linesCleared === 1 ? ' line' : ' lines') : p.linesCleared + ' 線');
+  if (p.linesCleared && p.nextCombo > 1 && !practice) parts.push((en ? 'Combo ×' : '連擊 ×') + p.nextCombo);
+  return parts.join(' · ');
+}
+
+export function PlacementSurface({game,language,children,...props}) {
+  const input = usePlacement({game,...props});
+  const {selected,geometry,dragging,phase,state,prediction} = input;
+  const returning = phase === 'Returning';
+  return <>
+    <div className="prediction" role="status" aria-atomic="true">
+      {predictionText(input.stable,language,game.mode === 'practice')}
+    </div>
+    <Board {...props} game={game} language={language} selectedPiece={selected} previewOrigin={input.origin}
+      prediction={prediction} onHover={input.hover} onPlace={input.tap} isDragging={dragging} state={state}/>
+    {children}
+    <PieceTray {...input.tray} language={language} tray={game.tray} phase={phase}/>
+    {selected && <div aria-hidden="true" ref={input.ghost} className={'carried-piece'+(returning?' returning':'')+(prediction?' outlined':'')}
+      hidden={!dragging && !returning} style={geometry && {'--cell':geometry.size+'px','--gap':(geometry.pitch-geometry.size)+'px'}}>
+      <PieceShape piece={selected}/>
+    </div>}
+  </>;
 }
 
 export function Modal({ children, title, onClose, wide = false }) {
@@ -148,7 +189,7 @@ export function Modal({ children, title, onClose, wide = false }) {
   return (
     <div className="modal-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}>
       <section ref={dialog} onKeyDown={handleKey} className={`modal ${wide ? 'modal-wide' : ''}`} role="dialog" aria-modal="true" aria-label={title}>
-        <div className="modal-heading"><h2>{title}</h2><button className="icon-button" onClick={onClose} aria-label="關閉"><Icon name="close" /></button></div>
+        <div className="modal-heading"><h2>{title}</h2><button className="icon-button" onClick={onClose} aria-label={document.documentElement.lang === 'en' ? 'Close' : '關閉'}><Icon name="close" /></button></div>
         {children}
       </section>
     </div>
@@ -302,7 +343,8 @@ export function ReplayPractice({ t, language, parent, onClose }) {
   const [selectedId, setSelectedId] = useState(null);
   const [preview, setPreview] = useState(null);
   const [result, setResult] = useState(null); // { success } after the lone attempt
-  const [showHint, setShowHint] = useState(false);
+  const [shownHint, setShownHint] = useState(null);
+  const showHint = !!shownHint;
   const boardRef = useRef(null);
 
   const hint = useMemo(() => practice.over ? null : solveRack(practice)?.[0], [practice]); // { pieceId, row, col }
@@ -312,14 +354,14 @@ export function ReplayPractice({ t, language, parent, onClose }) {
   const selectedPiece = practice.tray.find((piece) => piece.id === selectedId) || null;
   const hintPiece = hint ? practice.tray.find((piece) => piece.id === hint.pieceId) || null : null;
 
-  const attempt = (row, col) => {
-    if (result || !selectedPiece) return;
-    const outcome = placeTurn(practice, selectedPiece, row, col);
+  const attempt = (row, col, piece = selectedPiece) => {
+    if (result || !piece) return;
+    const outcome = placeTurn(practice, piece, row, col);
     if (!outcome) return;
     const next = outcome.game;
     setPractice(next);
     setSelectedId(null);
-    setShowHint(false);
+    setShownHint(null);
     setPreview(null);
     if (next.over) {
       const success = next.tray.length === 0;
@@ -328,7 +370,11 @@ export function ReplayPractice({ t, language, parent, onClose }) {
     }
   };
 
-  const revealHint = () => { if (hintPiece) setSelectedId(hintPiece.id); setShowHint(true); };
+  const revealHint = () => {
+    if (!hintPiece) return;
+    if (!features.preview) setSelectedId(hintPiece.id);
+    setShownHint({ ...hint });
+  };
 
   const flashCells = useMemo(() => {
     if (!showHint || !hint || !hintPiece) return new Set();
@@ -341,9 +387,12 @@ export function ReplayPractice({ t, language, parent, onClose }) {
     <Modal title={t('practiceTitle')} onClose={onClose}>
       <div className="practice-content">
         <p className="practice-intro">{t('practiceIntro')}</p>
+        {features.preview ? <PlacementSurface game={practice} blocked={!!result} hint={shownHint}
+          onInteraction={type => { if (type !== 'potential_clear') setShownHint(null); }}
+          boardRef={boardRef} language={language} onCommit={attempt} flashCells={flashCells} /> : <>
         <Board
           game={practice}
-          selectedPiece={selectedPiece}
+          language={language} selectedPiece={selectedPiece}
           previewOrigin={preview}
           onHover={(row, col) => { if (!result) setPreview([row, col]); }}
           onPlace={attempt}
@@ -353,6 +402,7 @@ export function ReplayPractice({ t, language, parent, onClose }) {
           isDragging={false}
         />
         <PieceTray tray={practice.tray} selectedPieceId={selectedId} draggingPieceId={null} onSelect={(piece) => { if (!result) setSelectedId(piece.id); }} onDragStart={piece => { if (!result) setSelectedId(piece.id); }} />
+        </>}
         {!result && hint && <button className="ghost-action" onClick={revealHint}><Icon name="bulb" />{t('hint')}</button>}
         {result && (
           <p className={`practice-result ${result.success ? 'ok' : 'miss'}`}>
@@ -360,8 +410,10 @@ export function ReplayPractice({ t, language, parent, onClose }) {
             {result.success ? t('practiceSuccess') : t('practiceFail')}
           </p>
         )}
-        {showHint && hint && (
-          <p className="practice-hint">{t('correctMove')}: {hintPiece ? hintPiece.shape.id : ''} · {posText(language, hint.row, hint.col)}</p>
+        {(features.preview || showHint) && hint && (
+          <p className="practice-hint" aria-live="polite">
+            {showHint && <>{t('correctMove')} · {hintPiece?.shape.id} · {posText(language, hint.row, hint.col)}</>}
+          </p>
         )}
         <button className="primary-action modal-close" onClick={onClose}>{t('close')}</button>
       </div>

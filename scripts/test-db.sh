@@ -27,3 +27,9 @@ grep -Fxq 'daily|daily|control|1|1|100.0|1|0|0.0' <<< "$report"
 grep -Fxq 'effects|treatment|1|1|100.0' <<< "$report"
 grep -Fxq 'effects|control|1|0|0.0' <<< "$report"
 echo 'Database permissions, separate rankings, and measured cohort results verified.'
+sql < supabase/local/003_local_ux.sql
+sql < test/fixtures/score-privileges.sql
+sql < test/fixtures/ux.sql
+ux=$(docker exec -i "$container" psql -XqAt -U postgres -v ON_ERROR_STOP=1 < supabase/ux-report.sql)
+grep -Fxq 'classic|baseline|control|1|3.00|4.00|0.0000|0.0000|9.00|3.00|1.0000|0.0000' <<< "$ux"
+echo 'Local UX migration, privacy and session metrics verified.'

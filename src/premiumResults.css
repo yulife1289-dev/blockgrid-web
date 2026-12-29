@@ -1,0 +1,306 @@
+/* PremiumResults — all rules scoped to .pr-body or .pr-* to avoid leaking */
+
+.pr-body {
+  display: grid;
+  gap: 0;
+  /* scrollable on small phones; modal heading (~55px) + modal padding (56px) + backdrop (44px) */
+  max-height: calc(100dvh - 180px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  text-align: center;
+}
+
+/* ── top context ─────────────────────────────────────── */
+
+.pr-goal-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0 auto 10px;
+  padding: 5px 13px;
+  border-radius: 999px;
+  background: rgba(29, 106, 75, .1);
+  color: var(--forest);
+  font-size: 12px;
+  font-weight: 800;
+}
+
+.pr-player {
+  margin: 0 0 5px;
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.pr-clear {
+  margin: 0 0 14px;
+  color: var(--forest);
+  font-weight: 800;
+}
+
+/* ── score hero ──────────────────────────────────────── */
+
+.pr-score {
+  display: block;
+  margin: 0 0 2px;
+  font: 800 68px/.95 'Manrope', sans-serif;
+  letter-spacing: -.08em;
+  color: var(--ink);
+}
+
+.pr-new-best {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin: 2px auto 8px;
+  padding: 5px 13px;
+  border-radius: 999px;
+  background: rgba(230, 177, 61, .2);
+  color: #8a6412;
+  font-size: 12px;
+  font-weight: 800;
+}
+
+.pr-best-label {
+  margin: 0 0 20px;
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 700;
+}
+
+/* ── stats ───────────────────────────────────────────── */
+
+.pr-stats {
+  margin: 0 0 18px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  overflow: hidden;
+  text-align: left;
+}
+
+.pr-stats-btn {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  min-height: 44px;
+  padding: 0 16px;
+  border: 0;
+  background: rgba(224, 236, 220, .4);
+  color: var(--ink);
+  font: 700 13px 'DM Sans', sans-serif;
+  cursor: pointer;
+  transition: background .18s ease;
+}
+
+.pr-stats-btn:hover {
+  background: rgba(224, 236, 220, .7);
+}
+
+/* CSS chevron; rotates on expand */
+.pr-caret {
+  flex-shrink: 0;
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-right: 2px solid currentColor;
+  border-bottom: 2px solid currentColor;
+  transform: rotate(45deg) translateY(-2px);
+  transition: transform .18s ease;
+  opacity: .6;
+}
+
+.pr-stats-btn[aria-expanded='true'] .pr-caret {
+  transform: rotate(-135deg) translateY(-2px);
+}
+
+.pr-stats-dl {
+  display: grid;
+  gap: 1px;
+  margin: 0;
+  padding: 10px 16px 14px;
+  background: rgba(255, 253, 247, .7);
+}
+
+.pr-stats-note {
+  margin: 0 0 9px;
+  color: var(--muted);
+  font-size: 11px;
+  font-style: italic;
+  line-height: 1.4;
+}
+
+.pr-stat-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  min-height: 31px;
+  gap: 12px;
+}
+
+.pr-stat-row dt {
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.pr-stat-row dd {
+  margin: 0;
+  font: 700 15px 'Manrope', sans-serif;
+  letter-spacing: -.03em;
+  color: var(--ink);
+}
+
+/* ── leaderboard status (classic named) ─────────────── */
+
+.pr-lb-status {
+  display: grid;
+  justify-items: center;
+  gap: 4px;
+  margin: 0 0 20px;
+  color: var(--forest);
+  font-size: 13px;
+  font-weight: 800;
+}
+
+.pr-lb-error  { color: #a75342; }
+.pr-lb-offline { color: var(--muted); }
+
+.pr-lb-status small {
+  max-width: 280px;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.45;
+}
+
+.pr-lb-retry {
+  min-height: 30px;
+  color: inherit;
+}
+
+/* ── guest submit ────────────────────────────────────── */
+
+.pr-guest-idle {
+  margin: 0 0 18px;
+}
+
+.pr-guest-trigger {
+  color: var(--forest);
+}
+
+.pr-guest-form {
+  display: grid;
+  gap: 8px;
+  margin: 0 0 18px;
+  padding: 15px 16px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: rgba(255, 253, 247, .7);
+  text-align: left;
+}
+
+.pr-guest-lbl {
+  font-size: 13px;
+  font-weight: 800;
+  color: var(--ink);
+}
+
+.pr-guest-input {
+  width: 100%;
+  min-height: 46px;
+  padding: 0 14px;
+  border: 1px solid var(--line);
+  border-radius: 11px;
+  outline: 0;
+  background: rgba(255, 255, 255, .75);
+  color: var(--ink);
+  font: inherit;
+  font-size: 16px; /* prevents iOS zoom on focus */
+  transition: border-color .15s ease, box-shadow .15s ease;
+}
+
+.pr-guest-input:focus {
+  border-color: var(--forest);
+  box-shadow: 0 0 0 4px rgba(29, 106, 75, .12);
+}
+
+.pr-guest-err {
+  margin: 0;
+}
+
+.pr-guest-privacy {
+  margin: 0;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+.pr-guest-btns {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 2px;
+}
+
+.pr-guest-btns .primary-action {
+  flex: 1;
+  min-height: 46px;
+}
+
+.pr-guest-done {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0 auto 18px;
+  color: var(--forest);
+  font-size: 13px;
+  font-weight: 800;
+}
+
+/* ── daily info ──────────────────────────────────────── */
+
+.pr-daily-info {
+  margin: 0 0 20px;
+}
+
+.pr-daily-progress {
+  margin: 0 0 6px;
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--ink);
+}
+
+.pr-daily-refresh {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  margin: 0;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+/* ── actions ─────────────────────────────────────────── */
+
+.pr-actions {
+  display: grid;
+  gap: 10px;
+  margin-top: 4px;
+}
+
+.pr-actions .primary-action,
+.pr-actions .secondary-action {
+  width: 100%;
+}
+
+/* ── 320px safety ────────────────────────────────────── */
+
+@media (max-width: 374px) {
+  .pr-score {
+    font-size: 56px;
+  }
+
+  .pr-body {
+    max-height: calc(100dvh - 165px);
+  }
+}

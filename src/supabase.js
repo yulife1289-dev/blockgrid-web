@@ -1,3 +1,4 @@
+import { localPremium } from './premium.js';
 const env = import.meta.env || {};
 const supabaseUrl = env.VITE_SUPABASE_URL;
 const supabaseAnonKey = env.VITE_SUPABASE_ANON_KEY;
@@ -8,7 +9,10 @@ const supabaseAnonKey = env.VITE_SUPABASE_ANON_KEY;
 function hasValidConfig() {
   if (!supabaseUrl || !supabaseAnonKey) return false;
   try {
-    new URL(supabaseUrl);
+    const url = new URL(supabaseUrl);
+    // Local premium pins Supabase to loopback/test hosts; the public launch keeps the
+    // existing production config untouched.
+    if (localPremium && !["localhost", "127.0.0.1", "[::1]", "blockgrid-test.invalid"].includes(url.hostname)) return false;
     return true;
   } catch {
     return false;

@@ -291,15 +291,37 @@ function resolveBoard(prevBoard, piece, row, col, clearedCells) {
   return { board, cleared, rows, columns, linesCleared: rows.length + columns.length };
 }
 
+// The only transition shared with previews. Never look at the tray, seed,
+// previous score, clock or persistence here, even on the final piece.
+function resolvePlacement(board, piece, row, col, combo) {
+  const cells = [];
+  const result = resolveBoard(board, piece, row, col, cells);
+  const nextCombo = result.linesCleared ? (combo ?? 0) + 1 : 0;
+  const expectedPoints = scoreTurn(piece.shape.offsets.length, result.linesCleared, nextCombo);
+  return { ...result, cells, nextCombo, expectedPoints,
+    perfect: result.linesCleared > 0 && result.board.every(cell => cell === EMPTY) };
+}
+
+export function getPlacementPreview(board, piece, row, col, combo = 0) {
+  const positioned = Number.isInteger(row) && Number.isInteger(col) && piece?.shape?.offsets?.length;
+  const placementCells = positioned ? cellsFor(piece, row, col) : [];
+  if (!positioned || !canPlace(board, piece, row, col)) {
+    return { valid: false, placementCells, completedRows: [], completedColumns: [], clearedCells: [],
+      linesCleared: 0, nextCombo: combo, expectedPoints: 0, isCrossClear: false, isPerfectClear: false };
+  }
+  const { rows, columns, cells, linesCleared, nextCombo, expectedPoints, perfect } =
+    resolvePlacement(board, piece, row, col, combo);
+  return { valid: true, placementCells, completedRows: rows, completedColumns: columns, clearedCells: cells,
+    linesCleared, nextCombo, expectedPoints, isCrossClear: rows.length > 0 && columns.length > 0, isPerfectClear: perfect };
+}
+
 export function placeTurn(game, piece, row, col) {
   if (game.over || !Number.isInteger(row) || !Number.isInteger(col)) return null;
   const offered = game.tray.find(candidate => candidate.id === piece?.id);
   if (!offered || !canPlace(game.board, offered, row, col)) return null;
   piece = offered;
-  const cells = [];
-  const { board, cleared, rows, columns, linesCleared } = resolveBoard(game.board, piece, row, col, cells);
-  const combo = linesCleared ? (game.combo ?? 0) + 1 : 0;
-  const points = scoreTurn(piece.shape.offsets.length, linesCleared, combo);
+  const { board, cleared, rows, columns, linesCleared, cells, nextCombo: combo, expectedPoints: points, perfect } =
+    resolvePlacement(game.board, piece, row, col, game.combo);
   const score = (game.score ?? 0) + points;
   const moves = (game.moves ?? 0) + 1;
   const lines = (game.lines ?? 0) + linesCleared;
@@ -331,7 +353,7 @@ export function placeTurn(game, piece, row, col) {
     lines: linesCleared,
     combo,
     points,
-    perfect: linesCleared > 0 && board.every((cell) => cell === EMPTY),
+    perfect,
   };
 
   return {

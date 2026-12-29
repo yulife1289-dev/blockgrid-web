@@ -3,10 +3,13 @@ import assert from 'node:assert/strict';
 import {
   BOARD,
   CELL_ANIM,
+  CLEAR_SIGNALS,
   DURATIONS,
   PERFECT_PALETTE_COUNT,
+  SIGNAL_HAPTICS,
   cellDelay,
   clearDescriptor,
+  comboDisplayLevel,
   comboLevel,
   feedbackText,
   paletteColors,
@@ -145,4 +148,39 @@ test('paletteColors falls back to the brand palette when cells have no color', (
   assert.deepEqual(paletteColors(mono), ['forest', 'coral', 'mustard', 'sky']);
   assert.equal(perfectPalette(mono).length, 12);
   assert.equal(new Set(perfectPalette(mono).map(p => p.color)).size, 4);
+});
+
+// --- semantic signal API ------------------------------------------------------
+
+test('CLEAR_SIGNALS contains exactly the four clear signal names', () => {
+  assert.ok(CLEAR_SIGNALS.has('SingleClear'));
+  assert.ok(CLEAR_SIGNALS.has('DoubleClear'));
+  assert.ok(CLEAR_SIGNALS.has('MultiClear'));
+  assert.ok(CLEAR_SIGNALS.has('PerfectClear'));
+  assert.equal(CLEAR_SIGNALS.size, 4);
+  assert.ok(!CLEAR_SIGNALS.has('PiecePickup'));
+  assert.ok(!CLEAR_SIGNALS.has('PersonalBest'));
+});
+
+test('SIGNAL_HAPTICS: non-clear signals have array patterns; clear signals absent', () => {
+  for (const name of ['PiecePickup', 'PiecePlaced', 'InvalidPlacement', 'ComboMilestone', 'PersonalBest']) {
+    assert.ok(Array.isArray(SIGNAL_HAPTICS[name]), `${name} should have an array haptic pattern`);
+    assert.ok(SIGNAL_HAPTICS[name].length > 0, `${name} pattern should be non-empty`);
+  }
+  for (const name of CLEAR_SIGNALS) {
+    assert.equal(SIGNAL_HAPTICS[name], undefined, `${name} must not have a haptic pattern — routed via play()`);
+  }
+});
+
+// --- comboDisplayLevel --------------------------------------------------------
+
+test('comboDisplayLevel caps milestones: 5–9→5, ≥10→10', () => {
+  assert.equal(comboDisplayLevel(0), 0);
+  assert.equal(comboDisplayLevel(1), 1);
+  assert.equal(comboDisplayLevel(2), 2);
+  assert.equal(comboDisplayLevel(4), 4);
+  assert.equal(comboDisplayLevel(5), 5);
+  assert.equal(comboDisplayLevel(9), 5);
+  assert.equal(comboDisplayLevel(10), 10);
+  assert.equal(comboDisplayLevel(99), 10);
 });

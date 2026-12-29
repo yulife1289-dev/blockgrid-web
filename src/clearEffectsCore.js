@@ -106,6 +106,30 @@ export function perimeterCells(n = BOARD) {
   return cells;
 }
 
+// --- semantic signal API ------------------------------------------------------
+
+// Clear-type signals that route through play() for audio + haptic + visual.
+export const CLEAR_SIGNALS = new Set([
+  'SingleClear', 'DoubleClear', 'MultiClear', 'PerfectClear',
+]);
+
+// Haptic patterns (ms) for non-clear semantic signals.
+// Clear signals use VIBRATE tiers from play() — absent here intentionally.
+export const SIGNAL_HAPTICS = {
+  PiecePickup:      [8],
+  PiecePlaced:      [15],
+  InvalidPlacement: [25, 50, 25],
+  ComboMilestone:   [15, 30, 15],
+  PersonalBest:     [20, 50, 20, 50, 20],
+};
+
+// Cap combo for visual milestone tier display: 6–9 → 5, 10+ → 10.
+export function comboDisplayLevel(combo = 0) {
+  if (combo >= 10) return 10;
+  if (combo >= 5) return 5;
+  return combo;
+}
+
 // Authentic pre-clear colors for the perfect palette, falling back to the
 // brand order when the cleared cells don't supply enough distinct colors.
 export function paletteColors(cells) {

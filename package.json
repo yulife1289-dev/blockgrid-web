@@ -8,7 +8,9 @@
     "build": "vite build && node scripts/build-offline.mjs",
     "preview": "vite preview",
     "test": "node --test",
-    "test:e2e": "playwright test"
+    "test:e2e": "playwright test",
+    "test:premium": "playwright test -c playwright.premium.config.js",
+    "simulate": "node scripts/simulate.mjs"
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.120.0",

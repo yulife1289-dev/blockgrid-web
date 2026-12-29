@@ -4,7 +4,11 @@
 
 Live demo: https://yulife1289-dev.github.io/blockgrid-web/
 
-## 功能
+## Premium 玩法
+
+訪客可直接開始，第一次主動送分才需暱稱。放置預覽會顯示消線、連擊與預計得分。本機開發可執行 `npm run dev -- --host 127.0.0.1`。[驗收說明與開關](docs/premium-ux.md) · [離線難度模擬](docs/simulation/report.md)
+
+## 原版功能
 
 - 8×8 棋盤、27 種固定方向 polyomino 方塊、三格待放托盤
 - 點選方塊後點棋盤放置，完整列/行同步消除
@@ -59,7 +63,7 @@ npm run build
 
 ### 發布順序及判讀
 
-GitHub repository variables 於建置時生效。修改後重新執行 Deploy BlockGrid Web；未設定時採基準版本。已開局的設定會隨存檔保留。
+GitHub repository variables 於建置時生效。修改後重新執行 Deploy BlockGrid Web；未設定時採基準版本。已開局的設定會隨存檔保留。公開版新版由 `VITE_PREMIUM_PUBLIC` 控制，未設定時預設 `on`，僅在 `https://yulife1289-dev.github.io/blockgrid-web/` 生效；設為 `off` 並重新部署即回復舊版。詳見 [驗收說明](docs/premium-ux.md)。
 
 | 發布階段 | 設定 | 觀察指標 |
 | --- | --- | --- |

@@ -13,9 +13,17 @@ import { feedbackText } from './clearEffectsCore.js';
 import { AllClearDemo, EffectsPreview } from './EffectsPreview.jsx';
 import { FallingPreview } from './FallingPreview.jsx';
 import {
-  Board, ClassicEndModal, DailyEndModal, Icon, LeaderboardModal, Modal, PieceShape, PieceTray, ReplayPractice, dailyRefreshText,
+  Board, PlacementSurface, ClassicEndModal, DailyEndModal, Icon, LeaderboardModal, Modal, PieceShape, PieceTray, ReplayPractice, dailyRefreshText,
 } from './RetentionViews.jsx';
 import './styles.css';
+import { premium, features } from './premium.js';
+import { beginStats, recordTurn } from './sessionStats.js';
+import { insight, flushInsights, trackTurn } from './insights.js';
+import { PremiumResults } from './PremiumResults.jsx';
+import { AnimatedScore, ComboBadge } from './PremiumFeedback.jsx';
+import { Contact, useTurnFeedback } from './TurnFeedback.jsx';
+import { Coach, useCoach } from './Coach.jsx';
+import './premium.css';
 
 const COPY = {
   'zh-Hant': {
@@ -408,7 +416,7 @@ function HomeScreen({ t, bestScore, streak, progress, dailyDone, onContinue, onN
 function GameScreen({
   t, language, game, playerName, bestScore, onHome, onUpdate, onRestartGame, onPause, onHowTo, onSettings,
   onOpenLeaderboard, soundOn, hapticsOn, obscured, onToggleSound, leaderboardStatus, onRetryLeaderboard,
-  onPractice, onContinueDaily, onFinishDaily, dailyContinued,
+  onPractice, autoSubmit, onGuestSubmit, onContinueDaily, onFinishDaily, dailyContinued,
 }) {
   const DRAG_TOUCH_LIFT = 46; // px the ghost floats above a finger so the shape stays visible
   const [selectedPieceId, setSelectedPieceId] = useState(null);
@@ -420,7 +428,25 @@ function GameScreen({
   const [invalid, setInvalid] = useState(false);
   const [notice, setNotice] = useState({ text: '', seq: 0 }); // seq keys the live-region child
   const [endMove, setEndMove] = useState(null);
-  const { effect, play, cancel } = useClearEffects({ soundOn, hapticsOn });
+  const { effect, play, cancel, signal } = useClearEffects({ soundOn, hapticsOn });
+  const savedHints = useMemo(() => features.guest ? loadSavedState().hints : null, []);
+  const coach = useCoach(features.guest, savedHints, next => saveSetting('hints',next));
+  const feedbackEnabled = features.feedback && (game.effectsEnabled || game.experiment?.stage !== 'effects');
+  const rewards = useTurnFeedback({ signal, cancel, language, enabled:feedbackEnabled, blocked:obscured });
+  const onInteraction = type => {
+    if (obscured || game.over) return;
+    if (type === 'selection_cancelled') return;
+    if (type === 'invalid_tap') { rewards.handleInteraction('invalid_drop'); return; }
+    if (type === 'first_pickup') {
+      if (!feedbackEnabled) cancel();
+      if (notice.text) announce('');
+    }
+    if (type === 'invalid_drop') announce(t('invalid'));
+    rewards.handleInteraction(type);
+    if (type === 'potential_clear') { coach.show('line'); return; }
+    if (type === 'first_pickup') coach.show('pickup');
+    insight(type, game);
+  };
   const boardRef = useRef(null);
   const noticeTimer = useRef(null);
   const flashTimer = useRef(null);
@@ -489,6 +515,7 @@ function GameScreen({
       announce(t('placeHint'));
       return;
     }
+    if (obscured || game.over) return;
     const result = placeTurn(game, piece, row, col);
     if (!result) {
       setInvalid(true);
@@ -499,7 +526,18 @@ function GameScreen({
     }
     setSelectedPieceId(null);
     setPreviewOrigin(null);
-    onUpdate(result.game);
+    const nextGame = premium ? recordTurn(game,result.game,bestScore) : result.game;
+    onUpdate(nextGame);
+    if (premium) coach.finish(nextGame.combo);
+    if (feedbackEnabled) {
+      const ends = nextGame.over || (nextGame.mode === 'daily' && nextGame.goalReached && !dailyContinued);
+      const points = nextGame.score - game.score;
+      const record = !game.stats?.record && nextGame.stats.record;
+      const text = rewards.placed(result,piece,row,col,points,record,ends);
+      setEndMove(ends ? { feedback:result.feedback, points } : null);
+      announce(ends ? '' : text + dailyTail(nextGame));
+      return;
+    }
 
     // Treatment moves that end the run are read by the result modal's own live
     // region; keep the toast silent so the move is never announced twice.
@@ -591,6 +629,7 @@ function GameScreen({
   }, [tracking]);
 
   useEffect(() => {
+    if (features.preview) return;
     const handleKey = (event) => {
       if (event.key !== 'Escape') return;
       if (dragRef.current) { cancelDrag(); return; }
@@ -628,9 +667,21 @@ function GameScreen({
   const clearSummary = endMove
     ? (endMove.feedback ? feedbackText(endMove.feedback, language) : `${t('placed')} · +${endMove.points}`) + dailyTail(game)
     : '';
+  const eligible = useMemo(() => classicEnd && !!game.lastRack?.tray?.length && !!solveRack(game.lastRack), [classicEnd, game.lastRack]);
+  useEffect(() => {
+    if (eligible && game.replayEnabled && !game.practiceUsed && !obscured) insight('practice_offered',game);
+  }, [eligible, game, obscured]);
   const comboLabel = language === 'en' ? `Combo ×${game.combo}` : `連擊 ×${game.combo}`;
   const comboLevel = game.combo >= 5 ? 5 : game.combo >= 3 ? 3 : 2;
-  const comboBadge = game.combo > 1 && <span key={game.moves} className={effect && !obscured && !dailyEnd && !classicEnd ? 'combo-badge clear-combo' : 'combo-badge'} data-level={comboLevel}>{comboLabel}</span>;
+  const turnHint = premium ? <div className="turn-hint">
+            {notice.text && (!feedbackEnabled || notice.text === t('invalid') || notice.text === t('placeHint'))
+              ? <span aria-hidden="true" className={notice.text === t('invalid') ? 'invalid-note' : ''}>{notice.text}</span>
+              : rewards.turn ? <span key={rewards.turn.key} aria-hidden="true" className={'turn-reward'+(rewards.turn.prominent?' major':'')}>{rewards.turn.text}</span>
+              : <Coach coach={coach} language={language} />}
+          </div> : <div className="turn-hint"><span className="turn-dot" />{game.over ? t('gameOver') : (dragState ? t('dragHint') : t('placeHint'))}</div>;
+  const comboBadge = feedbackEnabled
+    ? <ComboBadge combo={game.combo} moves={game.moves} language={language} />
+    : game.combo > 1 && <span key={game.moves} className={effect && !obscured && !dailyEnd && !classicEnd ? 'combo-badge clear-combo' : 'combo-badge'} data-level={comboLevel}>{comboLabel}</span>;
 
   return (
     <main className="game-page page-wrap">
@@ -644,28 +695,48 @@ function GameScreen({
           <button className="outline-icon" onClick={onToggleSound} aria-label={t('sound')} aria-pressed={soundOn}><Icon name={soundOn ? 'volume' : 'volumeOff'} /></button>
           <button className="outline-action hide-mobile" onClick={onSettings}><Icon name="settings" />{t('settings')}</button>
           <button className="outline-icon show-mobile" onClick={onSettings} aria-label={t('settings')}><Icon name="settings" /></button>
+          {features.layout && !game.over && <button className="outline-icon" onClick={onPause} aria-label={t('pause')}><Icon name="pause" /></button>}
         </div>
       </div>
       <div className="game-layout">
-        <section className="play-column">
-          <div className="mobile-scorebar"><div><span>{t('score')}</span><strong>{game.score.toLocaleString()}</strong></div><div><span>{t('best')}</span><strong>{shownBest.toLocaleString()}</strong></div>{comboBadge}</div>
-          {game.mode === 'daily' && game.dailyGoal && <div className="turn-hint" role={game.effectsEnabled ? undefined : 'status'}>{language === 'zh-Hant' ? `消線 ${Math.min(game.lines || 0,5)}/5 · 剩餘 ${Math.max(0,20-(game.moves || 0))} 手` : `Lines ${Math.min(game.lines || 0,5)}/5 · ${Math.max(0,20-(game.moves || 0))} moves left`}</div>}
-          <Board game={game} language={language} selectedPiece={activePiece} previewOrigin={previewOrigin} onHover={(row, col) => { if (!dragState) setPreviewOrigin([row, col]); }} onPlace={(row, col) => { if (!suppressClickRef.current) tryPlace(row, col); }} flashCells={flashCells} invalid={invalid} boardRef={boardRef} isDragging={Boolean(dragState)} overlay={effect && !dailyEnd && !classicEnd && !obscured && <ClearEffectOverlay effect={effect} language={language} />} />
-          <div className="turn-hint"><span className="turn-dot" />{game.over ? t('gameOver') : (dragState ? t('dragHint') : t('placeHint'))}</div>
+        <section className={premium && game.tray.length === 3 ? 'play-column fresh-rack' : 'play-column'}>
+          <div className="mobile-scorebar">
+            <div><span>{t('score')}</span><strong data-long={game.score >= 100000 ? true : undefined}>{feedbackEnabled ? <AnimatedScore value={game.score} /> : game.score.toLocaleString()}</strong></div>
+            <div><span>{t('best')}</span><strong data-long={shownBest >= 100000 ? true : undefined}>{shownBest.toLocaleString()}</strong>
+              {premium && game.stats?.startBest > 0 && <progress className="best-progress" aria-label={t('best')} max={game.stats.startBest} value={Math.min(game.stats.startBest,game.score)} />}
+            </div>
+            {comboBadge}
+          </div>
+          {game.mode === 'daily' && game.dailyGoal && <div className="turn-hint daily-meter" role={game.effectsEnabled || feedbackEnabled ? undefined : 'status'}>{language === 'zh-Hant' ? `消線 ${Math.min(game.lines || 0,5)}/5 · 剩餘 ${Math.max(0,20-(game.moves || 0))} 手` : `Lines ${Math.min(game.lines || 0,5)}/5 · ${Math.max(0,20-(game.moves || 0))} moves left`}</div>}
+          {features.preview ? <PlacementSurface game={game} language={language} blocked={obscured || classicEnd || dailyEnd}
+            boardRef={boardRef} flashCells={flashCells} invalid={invalid} onCommit={tryPlace}
+            onInteraction={onInteraction} landed={rewards.turn?.cells} overlay={<><Contact turn={rewards.turn}/>{effect && !dailyEnd && !classicEnd && !obscured && <ClearEffectOverlay premium={feedbackEnabled} effect={effect} language={language} />}</>}>
+            {turnHint}
+          </PlacementSurface> : <>
+          <Board game={game} language={language} selectedPiece={activePiece} previewOrigin={previewOrigin} onHover={(row, col) => { if (!dragState) setPreviewOrigin([row, col]); }} onPlace={(row, col) => { if (!suppressClickRef.current) tryPlace(row, col); }} flashCells={flashCells} invalid={invalid} boardRef={boardRef} isDragging={Boolean(dragState)} landed={rewards.turn?.cells} overlay={<><Contact turn={rewards.turn}/>{effect && !dailyEnd && !classicEnd && !obscured && <ClearEffectOverlay premium={feedbackEnabled} effect={effect} language={language} />}</>} />
+          {turnHint}
           <PieceTray language={language} tray={game.tray} selectedPieceId={selectedPieceId} draggingPieceId={dragState?.pieceId} onSelect={selectPiece} onDragStart={startDrag} />
+          </>}
         </section>
         <aside className="score-rail">
           <div className="score-block"><span>{t('score')}</span><strong>{game.score.toLocaleString()}</strong><span>{t('best')}</span><b>{shownBest.toLocaleString()}</b>{comboBadge}</div>
           <div className="rail-rule" />
           <div className="daily-card"><Icon name="calendar" size={26} /><div><h2>{game.mode === 'daily' ? t('dailyToday') : t('daily')}</h2><p>{t('dailyDescription')}</p></div></div>
           <div className="rail-rule" />
-          <button className="turn-button" onClick={() => selectedPiece ? announce(t('placeHint')) : setSelectedPieceId(game.tray[0]?.id || null)}>{t('yourTurn')} <Icon name="arrow" size={19} /></button>
+          <button className="turn-button" onClick={() => features.preview ? boardRef.current?.closest(".play-column")?.querySelector(".tray-piece")?.click() : selectedPiece ? announce(t('placeHint')) : setSelectedPieceId(game.tray[0]?.id || null)}>{t('yourTurn')} <Icon name="arrow" size={19} /></button>
           <button className="rail-home" onClick={onHome}><Icon name="home" size={18} />{t('home')}</button>
         </aside>
       </div>
       {dragState && dragPosition && draggingPiece && <div className={`drag-ghost ghost-${dragState.pointerType} ${previewOrigin !== null ? 'ghost-over-board' : ''}`} style={{ left: dragPosition.x, top: dragPosition.y }} aria-hidden="true"><PieceShape piece={draggingPiece} /></div>}
-      <div className={`toast ${notice.text ? 'visible' : ''}`} role="status">{notice.text && <span key={notice.seq} data-seq={notice.seq}>{notice.text}</span>}</div>
-      {classicEnd && (
+      <div className={premium ? 'ux-sr-only' : `toast ${notice.text ? 'visible' : ''}`} role="status">{notice.text && <span key={notice.seq} data-seq={notice.seq}>{notice.text}</span>}</div>
+      {premium && !obscured && (classicEnd || dailyEnd) &&
+        <PremiumResults t={t} language={language} game={game} bestScore={bestScore}
+          playerName={autoSubmit ? playerName : ''} leaderboardStatus={game.leaderboardSubmitted ? { status:'submitted' } : leaderboardStatus}
+          onRetryLeaderboard={onRetryLeaderboard} onGuestSubmit={onGuestSubmit}
+          onPlayAgain={onRestartGame} onHome={onHome} onPractice={onPractice}
+          eligible={eligible} practiceUsed={!!game.practiceUsed} clearSummary={clearSummary}
+          onContinue={() => { cancel(); setEndMove(null); onContinueDaily(); }} onFinish={onFinishDaily} />}
+      {!premium && classicEnd && (
         <ClassicEndModal
           clearSummary={clearSummary}
           t={t}
@@ -677,12 +748,12 @@ function GameScreen({
           onPlayAgain={onRestartGame}
           onHome={onHome}
           onPractice={onPractice}
-          eligible={Boolean(solveRack(game.lastRack))}
+          eligible={eligible}
           arm={game.replayEnabled ? 'B' : 'A'}
           practiceUsed={Boolean(game.practiceUsed)}
         />
       )}
-      {dailyEnd && (
+      {!premium && dailyEnd && (
         <DailyEndModal
           clearSummary={clearSummary}
           t={t}
@@ -694,7 +765,7 @@ function GameScreen({
           onHome={onHome}
         />
       )}
-      {!game.over && <button className="pause-fab" onClick={onPause} aria-label={t('pause')}><Icon name="pause" /></button>}
+      {!features.layout && !game.over && <button className="pause-fab" onClick={onPause} aria-label={t('pause')}><Icon name="pause" /></button>}
     </main>
   );
 }
@@ -708,11 +779,12 @@ function App() {
   const [soundOn, setSoundOn] = useState(saved.soundOn !== false);
   const [hapticsOn, setHapticsOn] = useState(saved.hapticsOn !== false);
   const [game, setGame] = useState(() => activeGame(progress));
-  const [screen, setScreen] = useState(playerName ? (activeGame(progress) ? 'game' : 'home') : 'name');
+  const [screen, setScreen] = useState(playerName || features.guest ? (activeGame(progress) ? 'game' : 'home') : 'name');
   const [modal, setModal] = useState(null);
   const [paused, setPaused] = useState(false);
   const [showPractice, setShowPractice] = useState(false);
 
+  const [autoSubmit, setAutoSubmit] = useState(saved.autoSubmit ?? !!playerName);
   const [metricsAck, setMetricsAck] = useState(saved.metricsAck === true);
   const [leaderboardStatus, setLeaderboardStatus] = useState({ status: isLeaderboardConfigured ? 'idle' : 'offline', gameId: game?.gameId || null });
   const leaderboardAttemptRef = useRef(null);
@@ -751,35 +823,49 @@ function App() {
     trackEvent('visit', { experiment: classicOptions.experiment });
     const active = activeGame(progress);
     if (active && !active.over) trackEvent('resume', active);
-    flushEvents();
+    flushEvents(); flushInsights();
     flushScores().then(markDelivered).catch(() => {});
-    const onOnline = () => { flushEvents(); flushScores().then(markDelivered).catch(() => {}); };
+    const onOnline = () => { flushEvents(); flushInsights(); flushScores().then(markDelivered).catch(() => {}); };
     window.addEventListener('online', onOnline);
     return () => window.removeEventListener('online', onOnline);
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Official classic submission: queue durably (survives a new game before
   // reconnect), then flush. Idempotent per gameId at the queue and the table.
-  const submitClassic = async (finishedGame) => {
+  const submitClassic = async (finishedGame, name = playerName) => {
+    if (finishedGame?.mode !== 'classic' || !finishedGame.over || !isValidPlayerName(name)) return;
     if (!isLeaderboardConfigured) { setLeaderboardStatus({ status: 'offline', gameId: finishedGame.gameId }); return; }
     if (!(finishedGame.score > 0)) { setLeaderboardStatus({ status: 'idle', gameId: finishedGame.gameId }); return; }
     setLeaderboardStatus({ status: 'submitting', gameId: finishedGame.gameId });
-    queueScore({ playerName, score: finishedGame.score, gameId: finishedGame.gameId, ruleVersion: finishedGame.ruleVersion || 'v1' });
+    queueScore({ playerName:name, score: finishedGame.score, gameId: finishedGame.gameId, ruleVersion: finishedGame.ruleVersion || 'v1' });
     try {
       const delivered = await flushScores();
       if (delivered.includes(finishedGame.gameId)) markDelivered([finishedGame.gameId]);
-      else setLeaderboardStatus({ status: 'error', gameId: finishedGame.gameId }); // stays queued for reconnect
+      else setLeaderboardStatus(s => s.gameId === finishedGame.gameId ? { ...s, status:'error' } : s); // stays queued for reconnect
     } catch {
-      setLeaderboardStatus({ status: 'error', gameId: finishedGame.gameId });
+      setLeaderboardStatus(s => s.gameId === finishedGame.gameId ? { ...s, status:'error' } : s);
     }
   };
 
   useEffect(() => {
+    if (!playerName || !autoSubmit) return;
     if (!game || !game.over || game.mode !== 'classic' || game.leaderboardSubmitted || !(game.score > 0)) return;
     if (leaderboardAttemptRef.current === game.gameId) return;
     leaderboardAttemptRef.current = game.gameId;
     void submitClassic(game);
   }, [game]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const guestSubmit = input => {
+    const name = normalizePlayerName(input);
+    if (!isValidPlayerName(name) || !game?.over || game.mode !== 'classic' || game.leaderboardSubmitted ||
+        game.score <= 0 || leaderboardAttemptRef.current === game.gameId) return;
+    leaderboardAttemptRef.current = game.gameId;
+    setAutoSubmit(true);
+    saveSetting('autoSubmit',true);
+    setPlayerName(name);
+    saveSetting('playerName',name);
+    void submitClassic(game,name);
+  };
 
   const retryLeaderboard = () => {
     if (!game) return;
@@ -799,6 +885,7 @@ function App() {
   // Persist + advance a placement, firing lifecycle telemetry on transitions.
   const updateGame = (nextGame) => {
     const previous = game;
+    trackTurn(previous,nextGame);
     setGame(nextGame);
     setProgress(saveGame(progress, nextGame, { activate: true }));
     if (nextGame.moves === 1) trackEvent('first_move', nextGame);
@@ -808,12 +895,13 @@ function App() {
     if (nextGame.over && !previous?.over) {
       const success = nextGame.mode === 'daily' ? Boolean(nextGame.goalReached) : undefined;
       trackEvent('end', nextGame, success === undefined ? {} : { success });
-      if (nextGame.mode === 'classic' && solveRack(nextGame.lastRack)) trackEvent('eligible', nextGame);
+      if (nextGame.mode === 'classic' && nextGame.lastRack?.tray?.length && solveRack(nextGame.lastRack)) trackEvent('eligible', nextGame);
     }
   };
 
   // Start/resume an official game: persist to its slot, activate, emit start/resume.
   const playGame = (nextGame, { resumed = false } = {}) => {
+    if (premium && !resumed) nextGame = { ...nextGame, stats: beginStats(nextGame, progress.best[bucketOf(nextGame)] || 0) };
     setProgress(saveGame(progress, nextGame, { activate: true }));
     setGame(nextGame);
     setScreen('game');
@@ -825,28 +913,38 @@ function App() {
     trackEvent(resumed ? 'resume' : 'start', nextGame);
   };
 
-  const newClassic = () => { if (!playerName) { setScreen('name'); return; } playGame(buildGame('classic', null)); };
+  const newClassic = () => { if (!features.guest && !playerName) { setScreen('name'); return; } playGame(buildGame('classic', null)); };
   const newDaily = (date) => {
-    if (!playerName) { setScreen('name'); return; }
+    if (!features.guest && !playerName) { setScreen('name'); return; }
     const previous = progress.slots.daily[date];
     // Retry replays the earlier board/goal but re-reads the live effects rollout
     // and experiment tag; resume (resumeGame) keeps the saved game pinned.
     playGame(previous ? createGame('daily', retryOptions(previous, date)) : buildGame('daily', date));
   };
   const resumeGame = (slotGame) => { if (!slotGame) return; playGame(slotGame, { resumed: true }); };
-  const restartGame = () => { if (game?.mode === 'daily') newDaily(game.challengeDate || todayKey()); else newClassic(); };
+  const restartGame = () => {
+    if (game?.over) insight('replay_started',game);
+    if (game?.mode === 'daily') newDaily(game.challengeDate || todayKey()); else newClassic(); };
 
   // Practice: persist practiceUsed once (durable, one per game) before opening.
   const openPractice = () => {
-    if (!game) return;
+    if (!game?.over || game.mode !== 'classic' || !game.replayEnabled || game.practiceUsed || !game.lastRack?.tray?.length || !solveRack(game.lastRack)) return;
     const next = { ...game, practiceUsed: true };
     setProgress(saveGame(progress, next, { activate: true }));
     setGame(next);
     setShowPractice(true);
   };
 
-  const completeName = (nextName) => { setPlayerName(nextName); saveSetting('playerName', nextName); setScreen('home'); };
-  const saveName = (nextName) => { setPlayerName(nextName); saveSetting('playerName', nextName); };
+  const completeName = (nextName) => {
+    setPlayerName(nextName);
+    setAutoSubmit(true);
+    saveSetting('playerName',nextName);
+    saveSetting('autoSubmit',true);
+    setScreen('home');
+  };
+  const saveName = (nextName) => {
+    if (features.guest && !autoSubmit) saveSetting('autoSubmit',false);
+    setPlayerName(nextName); saveSetting('playerName', nextName); };
   const dismissMetrics = () => { setMetricsAck(true); saveSetting('metricsAck', true); };
   const continueDaily = () => {
     const next = {...game, dailyContinued:true};
@@ -858,12 +956,13 @@ function App() {
     setGame(next);
     setProgress(saveGame(progress,next));
     trackEvent('end',next,{success:true});
+    insight('session_summary',next);
     home();
   };
   const home = () => { setProgress(setActive(progress, null)); setScreen('home'); setPaused(false); setModal(null); setShowPractice(false); };
 
   return (
-    <div className="app-shell">
+    <div className={features.layout ? 'app-shell premium' : 'app-shell'}>
       {screen === 'name' && <NameGate t={t} initialName={playerName} onSubmit={completeName} />}
       {screen === 'home' && (
         <HomeScreen
@@ -901,6 +1000,8 @@ function App() {
           onToggleSound={() => setSoundOn((value) => !value)}
           leaderboardStatus={leaderboardStatus}
           onRetryLeaderboard={retryLeaderboard}
+          onGuestSubmit={guestSubmit}
+          autoSubmit={autoSubmit}
           onPractice={openPractice}
           onContinueDaily={continueDaily}
           onFinishDaily={finishDaily}
@@ -912,7 +1013,8 @@ function App() {
         <Modal title={t('pause')} onClose={() => setPaused(false)}>
           <div className="modal-buttons">
             <button className="primary-action" onClick={() => setPaused(false)}><Icon name="play" />{t('resume')}</button>
-            {game.effectsEnabled && <button className="secondary-action" onClick={() => setModal('how')}><Icon name="help" />{t('howToPlay')}</button>}
+            {(game.effectsEnabled || features.layout) && <button className="secondary-action" onClick={() => setModal('how')}><Icon name="help" />{t('howToPlay')}</button>}
+            {features.layout && <button className="secondary-action" onClick={() => setModal('leaderboard')}><Icon name="trophy" />{t('leaderboard')}</button>}
             <button className="secondary-action" onClick={() => { if (window.confirm(t('confirmRestart'))) restartGame(); }}><Icon name="refresh" />{t('restart')}</button>
             <button className="ghost-action" onClick={home}><Icon name="home" />{t('home')}</button>
           </div>

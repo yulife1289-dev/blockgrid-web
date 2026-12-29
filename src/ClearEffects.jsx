@@ -2,7 +2,9 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import './clearEffects.css';
 import {
   CELL_ANIM,
+  CLEAR_SIGNALS,
   PERFECT_BEAT,
+  SIGNAL_HAPTICS,
   cellDelay,
   clearDescriptor,
   comboLevel,
@@ -13,7 +15,7 @@ import {
 // overlay geometry (pure, React-free, importable under `node --test`). This
 // module adds the React hook, Web Audio, haptics and the JSX overlay, and
 // re-exports the pure pieces the app and tests consume.
-export { clearDescriptor, comboLevel, feedbackText } from './clearEffectsCore.js';
+export { clearDescriptor, comboDisplayLevel, comboLevel, feedbackText } from './clearEffectsCore.js';
 
 // Tiered base tones (Hz) and envelope. The combo level transposes every note
 // (see pitchShift); single=tone, double=harmony, triple=ascending, perfect=chord.
@@ -156,10 +158,11 @@ function stopHaptics(activeRef) {
 
 // --- hook ---------------------------------------------------------------------
 
-export function useClearEffects({ soundOn, hapticsOn } = {}) {
+export function useClearEffects({ soundOn, hapticsOn, assets } = {}) {
   const [effect, setEffect] = useState(null);
   const timersRef = useRef([]);
   const audioRef = useRef(null);
+  const assetStop = useRef(null);
   const hapticsActiveRef = useRef(false);
 
   // Timed clears can happen outside a gesture. A start or resume click can
@@ -175,25 +178,44 @@ export function useClearEffects({ soundOn, hapticsOn } = {}) {
   // Stop transient graphics, timers, in-flight audio and vibration.
   const cancel = useCallback(() => {
     timersRef.current.splice(0).forEach(clearTimeout);
+    assetStop.current?.();
+    assetStop.current = null;
     stopAudio(audioRef);
     stopHaptics(hapticsActiveRef);
     setEffect(null);
   }, []);
 
+  const playAsset = useCallback(name => {
+    if (!name || typeof assets?.[name] !== 'function') return false;
+    try {
+      const stop = assets[name]();
+      if (typeof stop === 'function') assetStop.current = () => { try { stop(); } catch { /* device lost */ } };
+      return true;
+    } catch { return false; }
+  }, [assets]);
+
+  const pulse = useCallback(pattern => {
+    if (!pattern || !canVibrate()) return;
+    try { navigator.vibrate(pattern); hapticsActiveRef.current = true; } catch { /* optional */ }
+  }, []);
+
   // Event-only: call on an actual clear. Never during render.
-  const play = useCallback((feedback) => {
+  const play = useCallback((feedback, name) => {
     const descriptor = clearDescriptor(feedback);
     cancel(); // clean rapid interruption — only the latest/highest effect survives
     if (!descriptor || document.hidden) return;
     setEffect({ ...descriptor, id: `ce-${Date.now()}-${(effectSeq += 1)}` });
     timersRef.current.push(setTimeout(() => setEffect(null), descriptor.duration));
-    if (soundOn) emitSound(descriptor, audioRef);
-    if (hapticsOn) emitHaptics(descriptor, hapticsActiveRef);
-  }, [soundOn, hapticsOn, cancel]);
+    if (soundOn && !playAsset(name)) emitSound(descriptor, audioRef);
+    if (hapticsOn) {
+      if (SIGNAL_HAPTICS[name]) pulse(SIGNAL_HAPTICS[name]);
+      else emitHaptics(descriptor, hapticsActiveRef);
+    }
+  }, [soundOn, hapticsOn, cancel, playAsset, pulse]);
 
   // Muting is immediate and independent: turning sound off stops audio (and any
   // pending resume) without touching the visual or haptics, and vice versa.
-  useEffect(() => { if (!soundOn) stopAudio(audioRef); }, [soundOn]);
+  useEffect(() => { if (!soundOn) { assetStop.current?.(); assetStop.current = null; stopAudio(audioRef); } }, [soundOn]);
   useEffect(() => { if (!hapticsOn) stopHaptics(hapticsActiveRef); }, [hapticsOn]);
 
   // Backgrounding cancels; unmount cancels and releases the audio context.
@@ -207,7 +229,19 @@ export function useClearEffects({ soundOn, hapticsOn } = {}) {
     };
   }, [cancel]);
 
-  return { effect, play, cancel, unlockSound };
+  // One replaceable cue per interaction. A combo can share the clear visual.
+  const signal = useCallback((name, feedback) => {
+    if (document.hidden) return;
+    if (CLEAR_SIGNALS.has(name) || feedback?.lines > 0) {
+      play(feedback, name);
+      return;
+    }
+    cancel();
+    if (hapticsOn) pulse(SIGNAL_HAPTICS[name]);
+    if (soundOn) playAsset(name);
+  }, [cancel, hapticsOn, play, playAsset, pulse, soundOn]);
+
+  return { effect, play, cancel, unlockSound, signal };
 }
 
 // --- overlay ------------------------------------------------------------------
@@ -231,7 +265,10 @@ function useReducedMotion() {
   return reduced;
 }
 
-export function ClearEffectOverlay({ effect, language = 'zh-Hant' }) {
+// Fragment count per tier in premium mode (directional source-color particles).
+const PREMIUM_FRAG_MAX = { single: 4, double: 8, triple: 16, perfect: 24 };
+
+export function ClearEffectOverlay({ effect, language = 'zh-Hant', premium = false }) {
   const reduced = useReducedMotion();
 
   // Bounded shard burst for 3+ (deterministic, so re-renders don't reshuffle).
@@ -251,8 +288,26 @@ export function ClearEffectOverlay({ effect, language = 'zh-Hant' }) {
     [effect],
   );
 
+  // Premium: directional source-color fragments (4/8/16/24 max per tier).
+  // Stagger 4ms per fragment; budgets verified per-tier in clearEffectsCore.test.js.
+  const premiumFragments = useMemo(() => {
+    if (!premium || !effect || reduced) return [];
+    const cells = effect.cells || [];
+    const cap = PREMIUM_FRAG_MAX[effect.tier] ?? 4;
+    const max = effect.combo >= 4 || effect.perfect ? cap : Math.ceil(cap * .75);
+    const step = Math.max(1, Math.floor(cells.length / max));
+    const frags = [];
+    for (let i = 0; i < cells.length && frags.length < max; i += step) {
+      const c = cells[i];
+      const [r,cx] = effect.intersection || [3.5,3.5];
+      const reach = effect.combo >= 4 ? 2.4 : 1.6;
+      frags.push({ ...c, dx:(c.col-cx)*reach/3.5, dy:(c.row-r)*reach/3.5 });
+    }
+    return frags;
+  }, [premium, effect, reduced]);
+
   if (!effect) return null;
-  const { tier, cells = [] } = effect;
+  const { tier, cells = [], rows = [], cols = [] } = effect;
   const label = tier === 'perfect' ? (language === 'en' ? 'All clear!' : '全消！') : '';
   // Per-cell animation length so delay + anim stays inside the tier budget.
   const style = { '--ce-dur': `${CELL_ANIM[tier]}ms` };
@@ -262,7 +317,14 @@ export function ClearEffectOverlay({ effect, language = 'zh-Hant' }) {
   }
 
   return (
-    <div className="clear-effect-overlay" data-tier={tier} data-reduced={reduced ? '' : undefined} style={style} aria-hidden="true">
+    <div
+      className="clear-effect-overlay"
+      data-tier={tier}
+      data-reduced={reduced ? '' : undefined}
+      data-premium={premium ? '' : undefined}
+      style={style}
+      aria-hidden="true"
+    >
       <div className="ce-stage" key={effect.id}>
         {tier !== 'perfect' && cells.map((c, i) => (
           <span
@@ -271,13 +333,34 @@ export function ClearEffectOverlay({ effect, language = 'zh-Hant' }) {
             style={{ gridColumn: c.col + 1, gridRow: c.row + 1, '--d': `${cellDelay(effect, c.row, c.col)}ms` }}
           />
         ))}
-        {tier === 'triple' && !reduced && shards.map((s, i) => (
+        {tier === 'triple' && !premium && !reduced && shards.map((s, i) => (
           <i
             key={`s${i}`}
             className={`ce-shard ce-color-${s.color}`}
             style={{ gridColumn: s.col + 1, gridRow: s.row + 1, '--dx': s.dx, '--dy': s.dy }}
           />
         ))}
+
+        {/* Premium: directional fragments, lighting sweeps, ripple */}
+        {premium && !reduced && tier !== 'perfect' && (
+          <>
+            {premiumFragments.map((f, i) => (
+              <i
+                key={`f${i}`}
+                className={`ce-fragment ce-color-${f.color}`}
+                style={{ gridColumn: f.col + 1, gridRow: f.row + 1, '--dx': f.dx, '--dy': f.dy, '--d': `${i * 4}ms` }}
+              />
+            ))}
+            {rows.map((r, ri) => (
+              <div key={`lr${ri}`} className="ce-lighting" style={{ gridRow: r + 1, gridColumn: '1 / -1' }} />
+            ))}
+            {cols.map((c, ci) => (
+              <div key={`lc${ci}`} className="ce-lighting" style={{ gridColumn: c + 1, gridRow: '1 / -1' }} />
+            ))}
+            {tier === 'triple' && <div className="ce-ripple" />}
+          </>
+        )}
+
         {tier === 'perfect' && (
           <>
             <div className="ce-perimeter" />
@@ -288,7 +371,16 @@ export function ClearEffectOverlay({ effect, language = 'zh-Hant' }) {
                 style={{ gridColumn: p.col + 1, gridRow: p.row + 1, '--d': `${p.d}ms` }}
               />
             ))}
-            <span className="ce-label">{label}</span>
+            {/* Premium perfect: fragments + 4-color perimeter wave; parent owns label */}
+            {premium && !reduced && premiumFragments.map((f, i) => (
+              <i
+                key={`pf${i}`}
+                className={`ce-fragment ce-color-${f.color}`}
+                style={{ gridColumn: f.col + 1, gridRow: f.row + 1, '--dx': f.dx, '--dy': f.dy, '--d': `${i * 4}ms` }}
+              />
+            ))}
+            {premium && !reduced && <div className="ce-perimeter-wave" />}
+            {!premium && <span className="ce-label">{label}</span>}
           </>
         )}
       </div>

@@ -1,0 +1,24 @@
+.contact-grid {
+  position:absolute; inset:0; pointer-events:none; display:grid; z-index:1;
+  gap:inherit; padding:inherit;
+  grid-template-columns:repeat(8,1fr); grid-template-rows:repeat(8,1fr);
+}
+.contact-grid i { border-radius:var(--block-radius, 8px); animation:contact-ring 120ms ease-out both }
+@keyframes contact-ring {
+  from { box-shadow:inset 0 0 0 3px #fff9; }
+  to { box-shadow:inset 0 0 0 0 transparent; }
+}
+@supports selector(.board:has(*)) {
+  .board:has(.contact-grid) .board-cell.landed { animation:resin-land 120ms ease-out both }
+}
+@keyframes resin-land {
+  0%,100% { transform:scale(1) }
+  36% { transform:scale(.94) }
+  73% { transform:scale(1.03) }
+}
+.turn-reward { color:var(--forest-dark); font-size:14px; font-weight:750; font-variant-numeric:tabular-nums; animation:points-rise 220ms ease-out both }
+.turn-reward.major { color:#87402e; font-weight:850 }
+@keyframes points-rise { from { transform:translateY(5px);opacity:.35 } to { transform:none;opacity:1 } }
+@media (prefers-reduced-motion:reduce) {
+  .contact-grid i, .turn-reward, .board .landed { animation:none!important }
+}

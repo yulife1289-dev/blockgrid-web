@@ -7,6 +7,10 @@ export const ALLOWED_EVENTS = new Set([
   'practice_start', 'practice_end', 'daily_credit', 'daily_continue', 'active_day',
 ]);
 
+export const UX_EVENTS = new Set(['first_pickup','first_clear','first_combo','invalid_drop',
+  'placement_cancelled','drag_start','drop_valid','multi_clear','perfect_clear','personal_best','replay_started','practice_offered','session_summary']);
+export const UX_ONCE = new Set(['first_pickup','first_clear','first_combo','personal_best','replay_started','practice_offered','session_summary']);
+
 // At most once per game — a page refresh must not double-count official starts/ends.
 const SINGLETON_PER_GAME = new Set([
   'start', 'end', 'first_move', 'eligible', 'practice_start', 'practice_end', 'daily_continue',
@@ -30,7 +34,7 @@ export function isAllowedEventType(type) {
 
 // Events whose event_id is stable (deduped) rather than per-occurrence.
 function isDeduped(type) {
-  return SINGLETON_PER_GAME.has(type) || DAILY_PER_MODE.has(type) || type === 'resume';
+  return UX_ONCE.has(type) || SINGLETON_PER_GAME.has(type) || DAILY_PER_MODE.has(type) || type === 'resume';
 }
 
 function utcDay(iso) {
@@ -49,7 +53,7 @@ function creditDay(game, occurredAt) {
 
 export function eventIdFor(type, game, browserId, occurredAt) {
   const gameId = game?.gameId || 'none';
-  if (SINGLETON_PER_GAME.has(type)) return `${gameId}:${type}`;
+  if (SINGLETON_PER_GAME.has(type) || UX_ONCE.has(type)) return `${gameId}:${type}`;
   if (DAILY_PER_MODE.has(type)) return `${browserId}:${type}:${type === 'daily_credit' ? creditDay(game, occurredAt) : utcDay(occurredAt)}:${game?.mode || 'none'}`;
   // resume: once per game per UTC day — a page refresh must not count a fresh resume.
   if (type === 'resume') return `${gameId}:resume:${utcDay(occurredAt)}`;
@@ -103,12 +107,19 @@ export function createTelemetry({
   sender,
   now = () => new Date().toISOString(),
   isQA,
+  extended = false,
   autoFlush = true,
 } = {}) {
+  const queueKey = extended ? QUEUE_KEY + "-ux" : QUEUE_KEY;
+  const seenKey = extended ? SEEN_KEY + "-ux" : SEEN_KEY;
   const readJson = (key, fallback) => {
     try {
       const raw = storage.getItem(key);
-      return raw ? JSON.parse(raw) : fallback;
+      const decoded = raw ? JSON.parse(raw) : fallback;
+      if (!Array.isArray(decoded)) return fallback;
+      if (key === seenKey) return decoded.filter(item => typeof item === 'string').slice(-SEEN_LIMIT);
+      return decoded.filter(item => item && typeof item.event_id === 'string'
+        && (extended ? UX_EVENTS : ALLOWED_EVENTS).has(item.event_type)).slice(-QUEUE_LIMIT);
     } catch {
       return fallback;
     }
@@ -118,7 +129,8 @@ export function createTelemetry({
   };
 
   function browserId() {
-    let id = storage.getItem(BROWSER_KEY);
+    let id;
+    try { id = storage.getItem(BROWSER_KEY); } catch { return 'storage-unavailable'; }
     if (!id) {
       id = globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random().toString(36).slice(2)}`;
       try { storage.setItem(BROWSER_KEY, id); } catch { /* ignore */ }
@@ -127,35 +139,50 @@ export function createTelemetry({
   }
 
   function qaExcluded() {
+    try { return isExcluded(); } catch { return true; }
+  }
+  function isExcluded() {
     if (storage.getItem(OPTOUT_KEY) === '1') return true; // explicit opt-out wins everywhere
     if (typeof isQA === 'function') return isQA();
     const host = globalThis.location?.hostname ?? '';
-    const local = host === 'localhost' || host === '127.0.0.1' || host === '';
+    const local = host === 'localhost' || host === '127.0.0.1' || host === '[::1]' || host === '';
     const optIn = storage.getItem(OPTIN_KEY) === '1';
     return local && !optIn; // QA (localhost) opted out by default
   }
 
   function enqueue(event) {
-    const seen = new Set(readJson(SEEN_KEY, []));
+    const seen = new Set(readJson(seenKey, []));
     if (seen.has(event.event_id)) return false; // deduped event already emitted — idempotent
-    const queue = readJson(QUEUE_KEY, []);
+    const queue = readJson(queueKey, []);
     if (queue.some((e) => e.event_id === event.event_id)) return false; // already queued
 
     queue.push(event);
     while (queue.length > QUEUE_LIMIT) queue.shift();
-    writeJson(QUEUE_KEY, queue);
+    writeJson(queueKey, queue);
 
     if (isDeduped(event.event_type)) {
       seen.add(event.event_id);
-      writeJson(SEEN_KEY, [...seen].slice(-SEEN_LIMIT));
+      writeJson(seenKey, [...seen].slice(-SEEN_LIMIT));
     }
     return true;
   }
 
-  async function flushEvents() {
-    if (!sender) return;
+  let sending;
+  let pendingFlush = false;
+  function flushEvents() {
+    if (!sender || qaExcluded()) return Promise.resolve();
+    pendingFlush = true;
+    if (!sending) sending = (async () => {
+      while (pendingFlush && !qaExcluded()) {
+        pendingFlush = false;
+        await drain();
+      }
+    })().catch(() => {}).finally(() => { sending = null; });
+    return sending;
+  }
+  async function drain() {
     if (globalThis.navigator && globalThis.navigator.onLine === false) return; // offline → retain
-    const batch = readJson(QUEUE_KEY, []);
+    const batch = readJson(queueKey, []);
     if (batch.length === 0) return;
     let acked;
     try {
@@ -166,16 +193,19 @@ export function createTelemetry({
     // Re-read before writing: events may have been enqueued during the await (same tab)
     // or by another tab. Remove only the ids the sender acknowledged — never clobber.
     const ackedSet = new Set(acked ?? batch.map((e) => e.event_id));
-    const current = readJson(QUEUE_KEY, []);
-    writeJson(QUEUE_KEY, current.filter((e) => !ackedSet.has(e.event_id)));
+    const current = readJson(queueKey, []);
+    writeJson(queueKey, current.filter((e) => !ackedSet.has(e.event_id)));
   }
 
   function trackEvent(type, game = {}, extra = {}) {
-    if (!isAllowedEventType(type)) return false;
+    if (extended ? !UX_EVENTS.has(type) || !['classic','daily'].includes(game.mode) : !isAllowedEventType(type)) return false;
     if (NON_PRACTICE_ONLY.has(type) && game.mode === 'practice') return false;
     if (qaExcluded()) return false;
 
     const event = buildEvent(type, game, extra, browserId(), now());
+    if (extended && type === 'session_summary' && Number.isSafeInteger(extra.maxCombo) && extra.maxCombo >= 0) {
+      event.max_combo = extra.maxCombo;
+    }
     const added = enqueue(event);
     if (added && autoFlush) flushEvents();
     return added;
@@ -185,7 +215,7 @@ export function createTelemetry({
     trackEvent,
     flushEvents,
     browserId,
-    _queue: () => readJson(QUEUE_KEY, []), // test seam
+    _queue: () => readJson(queueKey, []), // test seam
   };
 }
 

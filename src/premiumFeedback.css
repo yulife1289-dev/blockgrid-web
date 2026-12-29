@@ -1,0 +1,108 @@
+/* PremiumFeedback.jsx isolated styles — AnimatedScore + ComboBadge only.
+   No global selectors; all rules scoped to .pf-* class prefix. */
+
+/* Animated score number — tabular nums prevent layout shift on digit change */
+.pf-score {
+  display: inline-block;
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: "tnum";
+}
+
+/* ─── ComboBadge ─────────────────────────────────────────────────────────── */
+
+.pf-combo {
+  display: inline-flex;
+  align-items: center;
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 13px;
+  font-weight: 800;
+  letter-spacing: -0.01em;
+  white-space: nowrap;
+  animation: pf-combo-enter 300ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+@keyframes pf-combo-enter {
+  from { opacity: 0; transform: scale(0.8) translateY(4px); }
+  to   { opacity: 1; transform: scale(1)   translateY(0); }
+}
+
+/* Fade on reset — applied programmatically by ComboBadge */
+.pf-combo-fade {
+  animation: pf-combo-exit 300ms ease both;
+  pointer-events: none;
+}
+@keyframes pf-combo-exit {
+  from { opacity: 1; transform: scale(1); }
+  to   { opacity: 0; transform: scale(0.9); }
+}
+
+/* ×2: bounce */
+.pf-combo-2 {
+  background: rgba(102, 180, 209, 0.15);
+  color: #2f6f87;
+  animation: pf-combo-bounce 320ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+@keyframes pf-combo-bounce {
+  0%   { opacity: 0; transform: scale(0.7); }
+  60%  { transform: scale(1.14); }
+  80%  { transform: scale(0.96); }
+  100% { opacity: 1; transform: scale(1); }
+}
+
+/* ×3: glow */
+.pf-combo-3 {
+  background: rgba(230, 177, 61, 0.18);
+  color: #8a6412;
+  animation: pf-combo-enter 300ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  box-shadow: 0 0 10px rgba(230, 177, 61, 0.38);
+}
+
+/* ×4: depth */
+.pf-combo-4 {
+  background: rgba(29, 106, 75, 0.14);
+  color: #1d6a4b;
+  animation: pf-combo-enter 300ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  box-shadow: 0 4px 14px rgba(29, 106, 75, 0.28), 0 2px 4px rgba(0, 0, 0, 0.08);
+}
+
+/* ×5–9: badge (capped at ×5 style via comboDisplayLevel) */
+.pf-combo-5 {
+  background: linear-gradient(90deg, var(--coral), var(--mustard));
+  color: #fff;
+  animation: pf-combo-badge 360ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  box-shadow: 0 6px 20px rgba(231, 119, 97, 0.4);
+}
+@keyframes pf-combo-badge {
+  0%   { opacity: 0; transform: scale(0.6) rotate(-8deg); }
+  60%  { transform: scale(1.08) rotate(2deg); }
+  100% { opacity: 1; transform: scale(1) rotate(0); }
+}
+
+/* ×10+ special (>10 also capped at ×10 style via comboDisplayLevel) */
+.pf-combo-10 {
+  background: linear-gradient(90deg, var(--coral), var(--mustard), var(--sky), var(--forest));
+  color: #fff;
+  animation: pf-combo-special 400ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  box-shadow: 0 8px 28px rgba(231, 119, 97, 0.5), 0 0 40px rgba(230, 177, 61, 0.28);
+  letter-spacing: 0.02em;
+}
+@keyframes pf-combo-special {
+  0%   { opacity: 0; transform: scale(0.5);  }
+  50%  { transform:scale(1.12); }
+  100% { opacity: 1; transform: scale(1);  }
+}
+
+/* Reduced motion — disable all badge animations, instant show/hide */
+@media (prefers-reduced-motion: reduce) {
+  .pf-combo,
+  .pf-combo-2,
+  .pf-combo-5,
+  .pf-combo-10 { animation: none; }
+  .pf-combo-fade { animation: none; opacity: 0; }
+}
+.premium .mobile-scorebar .pf-combo { color:#244c3a; padding:5px 9px; letter-spacing:0; text-transform:none }
+.premium .mobile-scorebar .pf-combo-3 { color:#755111 }
+.premium .mobile-scorebar .pf-combo-5 { background:#ffdf95; color:#583518; box-shadow:0 2px 8px #e8b84b42 }
+.premium .mobile-scorebar .pf-combo-10 { background:#1c5b46; color:white; box-shadow:0 0 0 2px #e8b84b }
+.pf-combo.pf-combo-fade { animation:pf-combo-exit 300ms ease both }
+@media(prefers-reduced-motion:reduce) { .pf-combo.pf-combo-fade { animation:none } }

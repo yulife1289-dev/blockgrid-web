@@ -1,0 +1,88 @@
+import { test, expect } from '@playwright/test';
+import { UX_EVENTS } from '../src/telemetry.js';
+
+const PUBLIC = 'https://yulife1289-dev.github.io/blockgrid-web/';
+const LOCAL = 'http://127.0.0.1:4189';
+
+// The browser never reaches the real Pages service: every request to the public
+// origin is served by the local preview build via route.fetch, so location stays on
+// the public host (which gates the launch) while assets come from 127.0.0.1. Service
+// workers are blocked so the offline cache can't shadow the forwarded assets.
+test.use({ serviceWorkers: 'block', baseURL: PUBLIC });
+
+test('public launch opens for a guest, previews on the 8x8 board, loads the ranking, emits no UX insights', async ({ page }) => {
+  const rankingGets = [];
+  const telemetryPosts = [];
+  await page.route('**/*', route => route.abort());
+  // Mock Supabase (the preserved production config points at blockgrid-test.invalid):
+  // GET returns a ranking row; capture telemetry inserts to prove UX insights stay off.
+  await page.route('https://blockgrid-test.invalid/**', (route) => {
+    const req = route.request();
+    if (req.method() === 'GET' && req.url().includes('leaderboard_entries')) {
+      rankingGets.push(req.url());
+      return route.fulfill({ status: 200, contentType: 'application/json',
+        body: JSON.stringify([{ id: 1, player_name: 'Ace', score: 999, created_at: '2026-12-29T00:00:00Z' }]) });
+    }
+    if (req.method() === 'POST' && req.url().includes('telemetry_events')) {
+      try { telemetryPosts.push(req.postDataJSON()); } catch { telemetryPosts.push({}); }
+      return route.fulfill({ status: 201, contentType: 'application/json', body: '[]' });
+    }
+    return route.fulfill({ status: 200, contentType: 'application/json', body: '[]' });
+  });
+  // Forward the public origin to the local preview server.
+  await page.route('https://yulife1289-dev.github.io/**', async (route) => {
+    const local = route.request().url().replace('https://yulife1289-dev.github.io', LOCAL);
+    await route.fulfill({ response: await route.fetch({ url: local, maxRedirects: 0 }) });
+  });
+
+  await page.goto(PUBLIC);
+
+  // Guest opening: the home screen is reachable with no name gate.
+  await expect(page.getByRole('button', { name: '開始經典模式' })).toBeVisible();
+
+  // A GET loads the ranking.
+  await page.getByRole('button', { name: '排行榜' }).first().click();
+  await expect.poll(() => rankingGets.length).toBeGreaterThan(0);
+  await expect(page.locator('.leaderboard-list')).toBeVisible();
+  await page.keyboard.press('Escape');
+
+  // Live placement preview on the 8x8 board.
+  await page.getByRole('button', { name: '開始經典模式' }).click();
+  await expect(page.locator('.board')).toBeVisible();
+  expect(await page.locator('.board-cell').count()).toBe(64);
+  await page.locator('.tray-piece').first().click();
+  await page.locator('[data-row="0"][data-col="0"]').focus();
+  await expect(page.locator('.preview-valid')).not.toHaveCount(0);
+  await expect(page.locator('.prediction')).toContainText('+');
+  await page.locator('[data-row="0"][data-col="0"]').click();
+  await expect.poll(() => telemetryPosts.some(event => event?.event_type === 'first_move')).toBe(true);
+
+  // Public host is not loopback, so no gameplay insight ever leaves the browser.
+  const uxTypes = telemetryPosts.map((e) => e?.event_type).filter((type) => UX_EVENTS.has(type));
+  expect(uxTypes).toEqual([]);
+  expect(await page.evaluate(() => localStorage.getItem('blockgrid-telemetry-queue-ux'))).toBeNull();
+});
+
+test('the public flag applies only to the official origin and path', async ({ page }) => {
+  await page.context().route('**/*', route => route.abort());
+  const urls = [
+    'https://yulife1289-dev.github.io:8443/blockgrid-web/',
+    'https://yulife1289-dev.github.io/other/',
+    'https://example.github.io/blockgrid-web/',
+  ];
+  for (const url of urls) {
+    const origin = new URL(url).origin;
+    await page.route('**/*', async route => {
+      const requested = new URL(route.request().url());
+      if (route.request().method() !== 'GET' || requested.origin !== origin) return route.abort();
+      const pathname = route.request().isNavigationRequest() ? '/blockgrid-web/' : requested.pathname;
+      if (!pathname.startsWith('/blockgrid-web/')) return route.abort();
+      const response = await route.fetch({ url: LOCAL + pathname, maxRedirects: 0 });
+      return route.fulfill({ response });
+    });
+    await page.goto(url);
+    await expect(page.locator('.name-form')).toBeVisible();
+    await expect(page.locator('.premium')).toHaveCount(0);
+    await page.unroute('**/*');
+  }
+});

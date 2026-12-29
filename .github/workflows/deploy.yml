@@ -38,9 +38,12 @@ jobs:
         run: npx playwright install --with-deps chromium
       - name: Mobile and desktop regression
         run: npm run test:e2e
+      - name: Premium public regression
+        run: npm run test:premium
       - name: Build
         run: npm run build
         env:
+          VITE_PREMIUM_PUBLIC: ${{ vars.VITE_PREMIUM_PUBLIC || 'on' }}
           VITE_EXPERIMENT_STAGE: ${{ vars.VITE_EXPERIMENT_STAGE }}
           VITE_REPLAY_WINNER: ${{ vars.VITE_REPLAY_WINNER }}
           VITE_POOL_WINNER: ${{ vars.VITE_POOL_WINNER }}
