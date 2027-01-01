@@ -334,9 +334,15 @@ test('opening Settings or pausing ends a direction hold', async ({ page }) => {
   await page.mouse.down();
   expect(await activeColumn(page)).toBe(3);
   const settings = page.locator('.fp-settings-toggle');
-  await settings.press('Enter');
-  await expect(page.getByRole('switch', { name: '音效' })).toBeVisible();
-  await settings.press('Enter');
+  // Open and close in the same task, before an asynchronous toggle listener.
+  const [opened, closed] = await settings.evaluate(summary => {
+    const details = summary.closest('details');
+    summary.click();
+    const opened = details.open;
+    summary.click();
+    return [opened, !details.open];
+  });
+  expect([opened, closed]).toEqual([true, true]);
   await page.clock.runFor(300);
   expect(await activeColumn(page)).toBe(3);
   await page.mouse.up();

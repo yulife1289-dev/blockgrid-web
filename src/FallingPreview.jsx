@@ -186,6 +186,10 @@ export function FallingPreview() {
     });
   }
   const controls = controlsRef.current;
+  const releaseSettingsInput = () => {
+    heldKeys.current.clear();
+    controls.releaseAll();
+  };
 
   // --- persistence -----------------------------------------------------------
   // Whole snapshot; best stays monotonic vs the latest stored value and the score.
@@ -444,12 +448,13 @@ export function FallingPreview() {
               className="fp-settings"
               ref={settingsRef}
               onToggle={(e) => {
-                if (!e.currentTarget.open) return;
-                heldKeys.current.clear();
-                controlsRef.current?.releaseAll();
+                if (e.currentTarget.open) releaseSettingsInput();
               }}
             >
-              <summary className="fp-settings-toggle">{t.settings}</summary>
+              <summary className="fp-settings-toggle" onClick={() => {
+                // The browser can coalesce toggle events during quick open/close.
+                if (!settingsRef.current?.open) releaseSettingsInput();
+              }}>{t.settings}</summary>
               <div className="fp-settings-panel">
                 <fieldset className="fp-lang">
                   <legend className="fp-switch-label">{t.language}</legend>
