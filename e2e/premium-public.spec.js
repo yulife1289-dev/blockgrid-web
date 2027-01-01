@@ -185,25 +185,26 @@ test.describe('falling blocks reachable from the guest homepage', () => {
 });
 
 test('the public flag applies only to the official origin and path', async ({ page }) => {
-  await page.context().route('**/*', route => route.abort());
   const urls = [
     'https://yulife1289-dev.github.io:8443/blockgrid-web/',
     'https://yulife1289-dev.github.io/other/',
     'https://example.github.io/blockgrid-web/',
   ];
+  const origins = new Set(urls.map(url => new URL(url).origin));
+  // Keep one interceptor alive for the whole test. Requests from an outgoing
+  // page can still be pending while the next navigation starts.
+  await page.route('**/*', async route => {
+    const request = route.request();
+    const requested = new URL(request.url());
+    if (request.method() !== 'GET' || !origins.has(requested.origin)) return route.abort();
+    const pathname = request.isNavigationRequest() ? '/blockgrid-web/' : requested.pathname;
+    if (!pathname.startsWith('/blockgrid-web/')) return route.abort();
+    const response = await route.fetch({ url: LOCAL + pathname, maxRedirects: 0 });
+    return route.fulfill({ response });
+  });
   for (const url of urls) {
-    const origin = new URL(url).origin;
-    await page.route('**/*', async route => {
-      const requested = new URL(route.request().url());
-      if (route.request().method() !== 'GET' || requested.origin !== origin) return route.abort();
-      const pathname = route.request().isNavigationRequest() ? '/blockgrid-web/' : requested.pathname;
-      if (!pathname.startsWith('/blockgrid-web/')) return route.abort();
-      const response = await route.fetch({ url: LOCAL + pathname, maxRedirects: 0 });
-      return route.fulfill({ response });
-    });
     await page.goto(url);
     await expect(page.locator('.name-form')).toBeVisible();
     await expect(page.locator('.premium')).toHaveCount(0);
-    await page.unroute('**/*');
   }
 });
