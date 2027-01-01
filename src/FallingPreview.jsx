@@ -12,6 +12,7 @@ import {
 import { useClearEffects } from './ClearEffects.jsx';
 import { feedbackText } from './clearEffectsCore.js';
 import { loadFalling, saveFalling } from './fallingStorage.js';
+import { createFallingControls } from './fallingControls.js';
 import './fallingPreview.css';
 
 // Opt-in original endless falling-blocks preview (?preview=falling). Runs its own
@@ -43,6 +44,7 @@ const UI = {
     score: '分數', best: '最佳', lines: '行數', level: '等級', next: '下一個', maxClear: '單次最多消除',
     toNext: (n) => `再 ${n} 行升級`, boardLabel: '落下方塊盤面，使用方向鍵操作',
     controlsHint: '← → ↓ · A 旋轉 · B 快速落下',
+    touchHint: '按住方向鍵可連續移動，A 旋轉，B 放開才快速落下。',
     settings: '設定',
     pauseTitle: '已暫停', resultTitle: '遊戲結束', newBest: '新紀錄！',
     sound: '音效', haptics: '觸覺', language: '語言', on: '開', off: '關', langZh: '中文', langEn: 'English',
@@ -58,6 +60,7 @@ const UI = {
     score: 'Score', best: 'Best', lines: 'Lines', level: 'Level', next: 'Next', maxClear: 'Best clear',
     toNext: (n) => `${n} to next level`, boardLabel: 'Falling blocks board, use arrow keys',
     controlsHint: '← → ↓ · A rotate · B hard drop',
+    touchHint: 'Hold an arrow to repeat. A rotates. Release B to drop.',
     settings: 'Settings',
     pauseTitle: 'Paused', resultTitle: 'Game over', newBest: 'New best!',
     sound: 'Sound', haptics: 'Haptics', language: 'Language', on: 'On', off: 'Off', langZh: '中文', langEn: 'English',
@@ -152,6 +155,7 @@ export function FallingPreview() {
   const [everStarted, setEverStarted] = useState(init.everStarted);
   const [statusText, setStatusText] = useState('');
   const [flash, setFlash] = useState(null);
+  const [pressed, setPressed] = useState(() => new Set()); // touch pad visual state (set on down/up only)
 
   const t = copy(language);
   const { play, cancel, unlockSound } = useClearEffects({ soundOn, hapticsOn });
@@ -168,6 +172,20 @@ export function FallingPreview() {
   const boardRef = useRef(null);
   const pauseBtnRef = useRef(null);
   const replayBtnRef = useRef(null);
+  const settingsRef = useRef(null);
+  const applyRef = useRef(null);         // latest apply() for the controller's dispatch
+  const controlsRef = useRef(null);
+  if (!controlsRef.current) {
+    controlsRef.current = createFallingControls({
+      dispatch: (action) => applyRef.current?.({ type: action }),
+      // Commands are swallowed while settings are open or the game is not live —
+      // checked synchronously at the moment the input is taken.
+      isBlocked: () => settingsRef.current?.open || gameRef.current?.status !== 'playing',
+      pieceToken: () => gameRef.current?.lockCount ?? 0,
+      onPressedChange: setPressed,
+    });
+  }
+  const controls = controlsRef.current;
 
   // --- persistence -----------------------------------------------------------
   // Whole snapshot; best stays monotonic vs the latest stored value and the score.
@@ -222,12 +240,14 @@ export function FallingPreview() {
       }
       if (next.status === 'over') announcement.push(labels.over);
       setStatusText(announcement.join(' · '));
+      controlsRef.current?.releaseAll(); // a lock ends the piece — never let a held direction spill onto the next one
       persist(next); // every lock, clear or not
     }
     // Clocks live in the ref; React only paints a changed piece, lock, or phase.
     if (next.piece !== cur.piece || next.lockCount !== cur.lockCount || next.status !== cur.status) setGame(next);
     return next;
   }, [play, persist, triggerFlash]);
+  applyRef.current = apply;
 
   const focusBoardSoon = useCallback(() => {
     requestAnimationFrame(() => boardRef.current?.focus());
@@ -236,6 +256,7 @@ export function FallingPreview() {
   const doPause = useCallback(() => {
     if (gameRef.current?.status !== 'playing') return;
     heldKeys.current.clear();
+    controlsRef.current?.releaseAll();
     cancel();
     resetFlash();
     apply({ type: 'pause' });
@@ -256,6 +277,7 @@ export function FallingPreview() {
   // New run (Replay / Restart): explicit, so it autostarts.
   const startFresh = useCallback(() => {
     heldKeys.current.clear();
+    controlsRef.current?.releaseAll();
     cancel();
     resetFlash();
     unlockSound();
@@ -288,6 +310,7 @@ export function FallingPreview() {
       last = now;
       if (dt > TICK_CAP_MS) dt = TICK_CAP_MS;
       if (dt > 0) apply({ type: 'tick', elapsedMs: dt });
+      controlsRef.current?.pump(now); // held-arrow repeat, same clock as gravity
       raf = requestAnimationFrame(frame);
     };
     raf = requestAnimationFrame(frame);
@@ -309,7 +332,7 @@ export function FallingPreview() {
       const onControl = el !== boardRef.current
         && (el?.isContentEditable || tag === 'BUTTON' || tag === 'A' || tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA' || tag === 'SUMMARY');
       if (onControl) return; // focused control keeps native Space/Enter
-      if (g.status !== 'playing') return;
+      if (g.status !== 'playing' || settingsRef.current?.open) return;
       const action = KEYMAP[e.key];
       if (!action) return;
       e.preventDefault();
@@ -331,6 +354,7 @@ export function FallingPreview() {
     const onHide = () => {
       const g = gameRef.current;
       heldKeys.current.clear();
+      controlsRef.current?.releaseAll();
       cancel();
       resetFlash();
       if (g?.status === 'playing') apply({ type: 'pause' });
@@ -360,7 +384,7 @@ export function FallingPreview() {
     else if (game.status === 'over') replayBtnRef.current?.focus();
   }, [game.status]);
 
-  useEffect(() => () => clearTimeout(flashTimerRef.current), []);
+  useEffect(() => () => { clearTimeout(flashTimerRef.current); controlsRef.current?.releaseAll(false); }, []);
 
   const noRepeat = (e) => { if (e.repeat && (e.key === 'Enter' || e.key === ' ')) e.preventDefault(); };
 
@@ -416,7 +440,15 @@ export function FallingPreview() {
             <button type="button" className="fp-pause-btn" onClick={doPause} aria-label={t.pause}>
               <span aria-hidden="true">⏸</span>
             </button>
-            <details className="fp-settings">
+            <details
+              className="fp-settings"
+              ref={settingsRef}
+              onToggle={(e) => {
+                if (!e.currentTarget.open) return;
+                heldKeys.current.clear();
+                controlsRef.current?.releaseAll();
+              }}
+            >
               <summary className="fp-settings-toggle">{t.settings}</summary>
               <div className="fp-settings-panel">
                 <fieldset className="fp-lang">
@@ -455,22 +487,34 @@ export function FallingPreview() {
               </div>
             </div>
             <div className="fp-controls">
-              <div className="fp-directions" role="group" aria-label={`${t.left} ${t.softDrop} ${t.right}`}>
-                {[['left', '←'], ['softDrop', '↓'], ['right', '→']].map(([action, glyph]) => (
-                  <button key={action} type="button" className="fp-dir-btn" aria-label={t[action]}
-                    onClick={() => apply({ type: action })} onKeyDown={noRepeat}>
-                    <span aria-hidden="true">{glyph}</span>
-                  </button>
-                ))}
+              {/* Left thumb: Left/Right apart on the top row, Down centred beneath. */}
+              <div className="fp-dpad" role="group" aria-label={`${t.left} ${t.right} ${t.softDrop}`}>
+                <div className="fp-dpad-row">
+                  {[['left', '←'], ['right', '→']].map(([action, glyph]) => (
+                    <button key={action} type="button" className="fp-dir-btn" aria-label={t[action]}
+                      data-pressed={pressed.has(action) || undefined}
+                      onKeyDown={noRepeat} {...controls.handlers(action)}>
+                      <span aria-hidden="true">{glyph}</span>
+                    </button>
+                  ))}
+                </div>
+                <button type="button" className="fp-dir-btn fp-dir-down" aria-label={t.softDrop}
+                  data-pressed={pressed.has('softDrop') || undefined}
+                  onKeyDown={noRepeat} {...controls.handlers('softDrop')}>
+                  <span aria-hidden="true">↓</span>
+                </button>
               </div>
+              {/* Right thumb: A (rotate) above B (hard drop) — distinct colour + shape. */}
               <div className="fp-actions" role="group" aria-label={`${t.rotate} ${t.hardDrop}`}>
                 <button type="button" className="fp-action-a" aria-label={t.rotate} aria-keyshortcuts="A ArrowUp"
-                  onClick={() => apply({ type: 'rotate' })} onKeyDown={noRepeat}>
+                  data-pressed={pressed.has('rotate') || undefined}
+                  onKeyDown={noRepeat} {...controls.handlers('rotate')}>
                   <span aria-hidden="true" className="fp-action-glyph">A</span>
                   <span aria-hidden="true" className="fp-action-cap">{t.rotate}</span>
                 </button>
                 <button type="button" className="fp-action-b" aria-label={t.hardDrop} aria-keyshortcuts="B Space"
-                  onClick={() => apply({ type: 'hardDrop' })} onKeyDown={noRepeat}>
+                  data-pressed={pressed.has('hardDrop') || undefined}
+                  onKeyDown={noRepeat} {...controls.handlers('hardDrop')}>
                   <span aria-hidden="true" className="fp-action-glyph">B</span>
                   <span aria-hidden="true" className="fp-action-cap">{t.hardDrop}</span>
                 </button>
@@ -504,6 +548,7 @@ export function FallingPreview() {
           <div className="fp-panel">
             <h2>{everStarted ? t.pauseTitle : t.title}</h2>
             {!everStarted && <p>{t.subtitle}</p>}
+            {!everStarted && <p className="fp-touch-hint">{t.touchHint}</p>}
             <button ref={pauseBtnRef} type="button" className="fp-primary" onClick={doResume}>{everStarted ? t.resume : t.start}</button>
             <button type="button" className="fp-ghost" onClick={goHome}>{t.home}</button>
           </div>

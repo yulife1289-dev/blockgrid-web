@@ -256,3 +256,159 @@ test('a denied preview storage key still allows a complete input and pause cycle
   await expect(button(page, '繼續遊戲')).toBeVisible();
   expect(errors).toEqual([]);
 });
+
+async function startWithManualClock(page, game) {
+  await page.clock.install({ time: new Date('2026-01-01T00:00:00Z') });
+  await seedStorage(page, { [FALLING_KEY]: storedGame(game) });
+  await page.goto(PREVIEW);
+  const resume = button(page, '繼續遊戲');
+  await expect(resume).toBeVisible();
+  await page.clock.pauseAt(await page.evaluate(() => Date.now() + 200));
+  await resume.press('Enter');
+  await page.clock.runFor(32);
+}
+
+async function center(control) {
+  const rect = await control.boundingBox();
+  if (!rect) throw new Error('The control is not visible');
+  return { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 };
+}
+
+const activeColumn = async (page) => Math.min(...(await coords(page, 'active')).map(([, col]) => col));
+
+test('held direction repeats after a delay and stops on release', async ({ page }) => {
+  await startWithManualClock(page, opening('line3'));
+  const right = await center(button(page, '右移'));
+  await page.mouse.move(right.x, right.y);
+  await page.mouse.down();
+  expect(await activeColumn(page)).toBe(3);
+  await page.clock.runFor(150);
+  expect(await activeColumn(page)).toBe(3);
+  await page.clock.runFor(65);
+  expect(await activeColumn(page)).toBe(4);
+  await page.mouse.up();
+  await page.clock.runFor(250);
+  expect(await activeColumn(page)).toBe(4);
+
+  // The ordinary click synthesized after pointerup never adds a bonus step.
+  await button(page, '左移').press('Enter');
+  expect(await activeColumn(page)).toBe(3);
+});
+
+test('B waits for release, cancels on slide-off and commits exactly once inside', async ({ page }) => {
+  await startWithManualClock(page, opening('line3'));
+  const drop = await center(button(page, '快速落下'));
+  await page.mouse.move(drop.x, drop.y);
+  await page.mouse.down();
+  await page.clock.runFor(250);
+  expect((await snapshot(page)).game.lockCount).toBe(0);
+  await page.mouse.move(2, 2, { steps: 3 });
+  await page.mouse.move(drop.x, drop.y);
+  await page.mouse.up();
+  expect((await snapshot(page)).game.lockCount).toBe(0);
+
+  await page.mouse.down();
+  expect((await snapshot(page)).game.lockCount).toBe(0);
+  await page.mouse.up();
+  expect((await snapshot(page)).game.lockCount).toBe(1);
+});
+
+test('releasing a B held across a natural lock leaves the next piece alone', async ({ page }) => {
+  const game = opening('line3');
+  game.piece = { ...game.piece, row: BOARD_HEIGHT - 1 };
+  game.groundedMs = 550;
+  await startWithManualClock(page, game);
+  const drop = await center(button(page, '快速落下'));
+  await page.mouse.move(drop.x, drop.y);
+  await page.mouse.down();
+  await page.clock.runFor(200);
+  expect((await snapshot(page)).game.lockCount).toBe(1);
+  await page.mouse.up();
+  expect((await snapshot(page)).game.lockCount).toBe(1);
+});
+
+test('opening Settings or pausing ends a direction hold', async ({ page }) => {
+  await startWithManualClock(page, opening('line3'));
+  const right = await center(button(page, '右移'));
+  await page.mouse.move(right.x, right.y);
+  await page.mouse.down();
+  expect(await activeColumn(page)).toBe(3);
+  const settings = page.locator('.fp-settings-toggle');
+  await settings.press('Enter');
+  await expect(page.getByRole('switch', { name: '音效' })).toBeVisible();
+  await settings.press('Enter');
+  await page.clock.runFor(300);
+  expect(await activeColumn(page)).toBe(3);
+  await page.mouse.up();
+
+  await page.mouse.down();
+  expect(await activeColumn(page)).toBe(4);
+  await button(page, '暫停').press('Enter');
+  await button(page, '繼續遊戲').press('Enter');
+  await page.clock.runFor(300);
+  expect(await activeColumn(page)).toBe(4);
+  await page.mouse.up();
+});
+
+test('two real touch pointers can hold a direction and rotate together', async ({ page, context, browserName }) => {
+  test.skip(browserName !== 'chromium', 'Chromium CDP emits simultaneous trusted touch pointers.');
+  await page.setViewportSize({ width: 390, height: 844 });
+  await startWithManualClock(page, opening('line3'));
+  const client = await context.newCDPSession(page);
+  try {
+    await client.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 2 });
+    const right = { ...(await center(button(page, '右移'))), id: 1 };
+    const rotate = { ...(await center(button(page, '旋轉'))), id: 2 };
+    await client.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [right] });
+    expect(await activeColumn(page)).toBe(3);
+    await client.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [right, rotate] });
+    expect((await coords(page, 'active')).map(([, col]) => col)).toEqual([3, 3, 3]);
+    await page.clock.runFor(225);
+    expect((await coords(page, 'active')).map(([, col]) => col)).toEqual([4, 4, 4]);
+    await client.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+    await page.clock.runFor(250);
+    expect((await coords(page, 'active')).map(([, col]) => col)).toEqual([4, 4, 4]);
+  } finally {
+    await client.detach();
+  }
+});
+
+for (const language of ['zh-Hant', 'en']) {
+  test(`dual-thumb controls and next pieces fit a phone in both orientations (${language})`, async ({ page }) => {
+    const en = language === 'en';
+    await seedStorage(page, { [SETTINGS_KEY]: { ...preferences, language } });
+    await page.setViewportSize({ width: 320, height: 568 });
+    await page.goto(PREVIEW);
+    await button(page, en ? 'Start' : '開始遊戲').click();
+
+    for (const [width, height] of [[320, 568], [390, 844], [844, 390], [568, 320]]) {
+      await page.setViewportSize({ width, height });
+      const board = page.getByTestId('falling-board');
+      const controls = page.locator('.fp-controls button');
+      await expect(board).toBeInViewport({ ratio: 1 });
+      await expect(page.getByTestId('falling-next')).toBeInViewport({ ratio: 1 });
+      await expect(controls).toHaveCount(5);
+      for (const control of await controls.all()) {
+        await expect(control).toBeInViewport({ ratio: 1 });
+        const box = await control.boundingBox();
+        expect(box.width).toBeGreaterThanOrEqual(48);
+        expect(box.height).toBeGreaterThanOrEqual(48);
+      }
+      const boxes = await Promise.all([
+        en ? 'Left' : '左移', en ? 'Right' : '右移', en ? 'Soft drop' : '加速下降',
+        en ? 'Rotate' : '旋轉', en ? 'Hard drop' : '快速落下',
+      ].map(label => button(page, label).boundingBox()));
+      const [left, right, down, rotate, drop] = boxes;
+      expect(left.x + left.width).toBeLessThan(right.x);
+      expect(left.y + left.height).toBeLessThan(down.y);
+      expect(down.x + down.width).toBeLessThan(rotate.x);
+      expect(rotate.y + rotate.height).toBeLessThan(drop.y);
+      if (width < height) {
+        expect((await board.boundingBox()).y + (await board.boundingBox()).height).toBeLessThan(left.y);
+      } else {
+        expect((await board.boundingBox()).x + (await board.boundingBox()).width).toBeLessThan(left.x);
+      }
+      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+    }
+  });
+}
